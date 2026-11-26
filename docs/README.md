@@ -15,6 +15,7 @@ Normal repository work should use these checked-in surfaces before external work
 ## Experimental learning
 
 - `EXPERIMENT_MATRIX_CVF.md` — bounded matrix planning, diagnostic ranking, evidence candidates, and subsystem integration boundaries.
+- `MULTI_AGENT_MEMORY_GOVERNANCE.md` — candidate authorization, supersession, concurrent-write, cross-model recall, and context-budget qualification gates.
 
 ## Verification and acceptance
 
