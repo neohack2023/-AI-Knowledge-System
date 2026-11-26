@@ -14,6 +14,10 @@ This repository is the public implementation surface for the AI Knowledge System
 
 Repository files must remain safe for public release. Do not commit private workspace content, personal memory, live provider bindings, credentials, owner-specific evidence, or private execution artifacts.
 
+## Evidence-driven experimental learning
+
+The experiment matrix and Cognitive Vector Fabric (CVF) composition separates advisory recall, bounded headless experimentation, verifier-owned acceptance, and scoped failure learning. The public matrix planning and ranking component preserves distinct effective approaches, controls, complementary results, and evidence candidates without granting execution or promotion authority. See [experiment matrix and cognitive evidence loop](docs/EXPERIMENT_MATRIX_CVF.md).
+
 ## Runtime foundation
 
 The web application runs on [vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and Drizzle support.

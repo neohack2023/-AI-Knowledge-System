@@ -12,6 +12,10 @@ Use this index to load the smallest relevant documentation set for the task. Do 
 
 Normal repository work should use these checked-in surfaces before external workspace retrieval. External Notion/Drive reads are escalation/synchronization paths, not the default bootstrap.
 
+## Experimental learning
+
+- `EXPERIMENT_MATRIX_CVF.md` — bounded matrix planning, diagnostic ranking, evidence candidates, and subsystem integration boundaries.
+
 ## Verification and acceptance
 
 - `VERIFIER_OWNED_ACCEPTANCE_RUNTIME.md` — verifier authority classes, exact artifact/head binding, obligation-local PASS semantics, and fail-closed acceptance behavior.
