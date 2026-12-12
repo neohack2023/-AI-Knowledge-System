@@ -10,7 +10,12 @@ export class IemParentFence {
     return r?.token??null;
   }
   async release(scope,parent,token){
-    return !!await this.query("DELETE FROM iem_parent_fences WHERE scope_key=? AND parent_id=? AND token=? RETURNING token",scope,parent,token);
+    return !!await this.query("DELETE FROM iem_parent_fences WHERE scope_key=? AND parent_id=? AND token=? AND retired_at IS NULL RETURNING token",scope,parent,token);
+  }
+  // Recovery preserves the retired row and proof reference; no raw token in public receipts.
+  async retire(scope,parent,token,createdAt,proofRef){
+    if(![scope,parent,token,proofRef].every(x=>typeof x==="string"&&/^[A-Za-z0-9:_.-]{1,160}$/.test(x))) throw Error("INVALID_RECOVERY");
+    return !!await this.query("UPDATE iem_parent_fences SET retired_at=?,recovery_ref=? WHERE scope_key=? AND parent_id=? AND token=? AND created_at=? AND retired_at IS NULL RETURNING token",new Date().toISOString(),proofRef,scope,parent,token,createdAt);
   }
   async owns(scope,parent,token,allowCancel=false){
     return !!await this.query("SELECT 1 AS ok FROM iem_batch_reservations WHERE scope_key=? AND parent_id=? AND owner_token=? AND (state='RUNNING' OR (?=1 AND state='CANCEL_REQUESTED'))",scope,parent,token,allowCancel?1:0);
