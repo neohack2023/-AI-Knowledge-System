@@ -13,6 +13,8 @@ export function compileIemDiagnosticManifest(manifest){
  if(!valid(manifest?.batch_id)||!valid(manifest.scope_key)||!Array.isArray(manifest.operations)||
  manifest.operations.length<2||manifest.operations.length>16)return hold("INVALID_BATCH");
  const scope=manifest.scope_key,ops=manifest.operations;
+ // The legacy diagnostic executor has no plugin routing contract. Do not strip source intent.
+ if(ops.some(o=>o?.request&&Object.hasOwn(o.request,"selected_sources")))return hold("SOURCE_DISPATCH_NOT_QUALIFIED");
  const ids=new Map(),parents=new Set();
  for(const o of ops){
   if(!valid(o.id)||ids.has(o.id)||!Array.isArray(o.requires)||new Set(o.requires).size!==o.requires.length||
