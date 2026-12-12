@@ -9,17 +9,18 @@ const hold=(code,operations=[])=>({state:"BLOCKED",code,operations});
 // Restricted multi-parent batch: one existing A0 transition per parent.
 // Context and manifest approval come only from trusted server-side providers.
 // No new handler, unqualified concurrency, retry or production endpoint.
-export async function executeIemDiagnosticBatch({runtime,store,history,loadContext,manifest,authorizeManifest,readBatchHold}){
+export function compileIemDiagnosticManifest(manifest){
  if(!valid(manifest?.batch_id)||!valid(manifest.scope_key)||!Array.isArray(manifest.operations)||
- manifest.operations.length<2||manifest.operations.length>16||typeof authorizeManifest!=="function"||
- typeof readBatchHold!=="function")return hold("INVALID_BATCH");
+ manifest.operations.length<2||manifest.operations.length>16)return hold("INVALID_BATCH");
  const scope=manifest.scope_key,ops=manifest.operations;
  const ids=new Map(),parents=new Set();
  for(const o of ops){
   if(!valid(o.id)||ids.has(o.id)||!Array.isArray(o.requires)||new Set(o.requires).size!==o.requires.length||
-     !valid(o.request?.source_execution_id)||parents.has(o.request.source_execution_id)||o.request.scope_key!==scope||
+     !o.request||!valid(o.request.source_execution_id)||parents.has(o.request.source_execution_id)||o.request.scope_key!==scope||
      o.request.explicit_ids?.length!==1||o.request.explicit_ids[0]!==command||
-     o.request.confirmed_ids?.length!==1||o.request.confirmed_ids[0]!==command)return hold("INVALID_OPERATION");
+     o.request.confirmed_ids?.length!==1||o.request.confirmed_ids[0]!==command||o.request.schema_version!==1||
+     ![o.request.matrix_id,o.request.registry_revision,o.request.handoff_revision,o.request.state_fingerprint].every(valid)||
+     !["Sequential","Parallel","Adaptive","Experimental"].includes(o.request.strategy)||!["Light","Balanced","Intensive"].includes(o.request.budget)||!["Stop","Retry bounded","Pivot","Continue independent"].includes(o.request.failure_policy))return hold("INVALID_OPERATION");
   ids.set(o.id,o);parents.add(o.request.source_execution_id);
  }
  const ordered=[],done=new Set(),visiting=new Set();
@@ -30,9 +31,23 @@ export async function executeIemDiagnosticBatch({runtime,store,history,loadConte
   visiting.delete(id);done.add(id);ordered.push(o);return true;
  }
  for(const id of [...ids.keys()].sort())if(!visit(id))return hold("DEPENDENCY_INVALID");
+ const clean=ordered.map(o=>({id:o.id,requires:[...o.requires].sort(),request:{
+  schema_version:1,source_execution_id:o.request.source_execution_id,scope_key:scope,matrix_id:o.request.matrix_id,
+  registry_revision:o.request.registry_revision,handoff_revision:o.request.handoff_revision,state_fingerprint:o.request.state_fingerprint,
+  strategy:o.request.strategy,budget:o.request.budget,failure_policy:o.request.failure_policy,explicit_ids:[command],confirmed_ids:[command]
+ }}));
  const digest=hash([manifest.batch_id,scope,ordered.map(o=>[o.id,[...o.requires].sort(),
   o.request.source_execution_id,o.request.matrix_id,o.request.registry_revision,o.request.handoff_revision,
   o.request.state_fingerprint,o.request.strategy,o.request.budget,o.request.failure_policy,o.request.schema_version])]);
+ return {state:"READY",digest,manifest:{batch_id:manifest.batch_id,scope_key:scope,operations:clean},members:clean.map(o=>({id:o.id,scope_key:scope,source_execution_id:o.request.source_execution_id,selection_id:"iem:"+hash([digest,o.id])}))};
+}
+
+export async function executeIemDiagnosticBatch({runtime,store,history,loadContext,manifest,authorizeManifest,readBatchHold}){
+ if(typeof authorizeManifest!=="function"||typeof readBatchHold!=="function")return hold("INVALID_BATCH");
+ const compiled=compileIemDiagnosticManifest(manifest);
+ if(compiled.state!=="READY")return compiled;
+ const {digest}=compiled,scope=compiled.manifest.scope_key,ordered=compiled.manifest.operations;
+ manifest=compiled.manifest;
  if(await authorizeManifest({batch_id:manifest.batch_id,scope_key:scope,digest})!==true)return hold("MANIFEST_UNAUTHORIZED");
  const available=async()=>runtime.getBackendState().state==="DURABLE_AVAILABLE"&&
   history.getBackendState().state==="DURABLE_AVAILABLE"&&await readBatchHold({batch_id:manifest.batch_id,scope_key:scope,digest})===false;
