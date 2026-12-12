@@ -3,7 +3,7 @@ import test from "node:test";
 import {DatabaseSync} from "node:sqlite";
 import {spawnSync} from "node:child_process";
 import {mkdtemp,readFile,writeFile,cp,rm,readdir,mkdir} from "node:fs/promises";
-import {join,resolve} from "node:path";
+import {join,relative} from "node:path";
 import {fileURLToPath} from "node:url";
 import {iemReservationSchema} from "../server/workflows/iem-reservation-store.mjs";
 const root=fileURLToPath(new URL("..",import.meta.url));
@@ -12,21 +12,17 @@ test("generate candidate migration from copied baseline journal without rewritin
  const temp=await mkdtemp(join(outputs,"iem-drizzle-"));
  try{
   const out=join(temp,"migrations");await cp(join(root,"drizzle"),out,{recursive:true});
-  const original=await readFile(join(root,"db/schema.ts"),"utf8");
-  const marker='export const workflowExecutionLinks = sqliteTable("workflow_execution_links", {';
-  const split=original.indexOf(marker);assert.ok(split>=0);
-  // Explicit temporary projection of the actual baseline, not a source repair.
-  const tail=original.slice(split),drift='  workflowId: text("workflow_id").notNull(),\n';
-  assert.ok(tail.includes(drift),"re-evaluate baseline projection if drift changes");
-  const baselineProjection=original.slice(0,split)+tail.replace(drift,"");
-  const candidatePath=resolve(root,"db/iem/schema.ts").replaceAll("\\","/");
+  const baseline=await readFile(join(root,"db/schema.ts"),"utf8");
+  const candidate=await readFile(join(root,"db/iem/schema.ts"),"utf8");
   const schemaPath=join(temp,"schema.ts");
-  await writeFile(schemaPath,baselineProjection+'\nexport * from '+JSON.stringify(candidatePath)+';\n');
+  // Explicit declarations rather than a transitive re-export; use relative
+  // CLI paths because drizzle-kit resolves schema globs from cwd.
+  await writeFile(schemaPath,baseline+"\n"+candidate.replace('import { check, integer, sqliteTable, text, unique, uniqueIndex } from "drizzle-orm/sqlite-core";','import { check, unique } from "drizzle-orm/sqlite-core";'));
   const cli=join(root,"node_modules/drizzle-kit/bin.cjs");
-  const proc=spawnSync(process.execPath,[cli,"generate","--dialect=sqlite","--schema="+schemaPath,"--out="+out,"--name=iem_candidate"],{cwd:root,encoding:"utf8",timeout:90000});
+  const proc=spawnSync(process.execPath,[cli,"generate","--dialect=sqlite","--schema="+relative(root,schemaPath).replaceAll("\\","/"),"--out="+relative(root,out).replaceAll("\\","/"),"--name=iem_candidate"],{cwd:root,encoding:"utf8",timeout:90000});
   assert.equal(proc.status,0,(proc.stdout??"")+"\n"+(proc.stderr??""));
   const journal=JSON.parse(await readFile(join(out,"meta/_journal.json"),"utf8"));
-  assert.equal(journal.entries.length,2);assert.equal(journal.entries[0].tag,"0000_execution_history");
+  assert.equal(journal.entries.length,2,(proc.stdout??"")+"\n"+(proc.stderr??""));assert.equal(journal.entries[0].tag,"0000_execution_history");
   const generated=await readFile(join(out,journal.entries[1].tag+".sql"),"utf8");
   assert.doesNotMatch(generated,/\b(?:DROP|ALTER|INSERT INTO|DELETE FROM)\b/i);
   assert.doesNotMatch(generated,/workflow_execution_(?:events|links)|workflow_executions/i);
