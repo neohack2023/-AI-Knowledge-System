@@ -25,6 +25,12 @@ import type {
   WorkflowExecutionError,
 } from "./types.ts";
 
+export type NextActionFence = {
+  acquire(scope: string, parent: string): Promise<string | null>;
+  release(scope: string, parent: string, token: string): Promise<boolean>;
+  owns(scope: string, parent: string, token: string, allowCancel?: boolean): Promise<boolean>;
+};
+
 export type CapabilityIdResolver = (workflowId: string) => string | null;
 
 const executionAuthority = {
@@ -199,6 +205,7 @@ export class DurableWorkflowRuntime {
     private readonly kernel: WorkflowExecutionKernel,
     private readonly store: ExecutionHistoryStore,
     private readonly resolveCapabilityId: CapabilityIdResolver,
+    private readonly nextActionFence?: NextActionFence,
   ) {}
 
   listLiveWorkflows() {
@@ -241,12 +248,12 @@ export class DurableWorkflowRuntime {
     return this.kernel.getProvenanceEnvelope(executionId, envelopeId, expectedScopeKey);
   }
 
-  async start(executionId: string) {
-    return this.mutate(executionId, () => this.kernel.start(executionId));
+  async start(executionId: string, ownerToken?: string) {
+    return this.fenced(executionId, ownerToken, () => this.mutate(executionId, () => this.kernel.start(executionId)), false);
   }
 
-  async advance(executionId: string) {
-    return this.mutate(executionId, () => this.kernel.advance(executionId));
+  async advance(executionId: string, ownerToken?: string) {
+    return this.fenced(executionId, ownerToken, () => this.mutate(executionId, () => this.kernel.advance(executionId)), false);
   }
 
   async runToCompletion(executionId: string) {
@@ -255,39 +262,43 @@ export class DurableWorkflowRuntime {
     return snapshot;
   }
 
-  async pause(executionId: string) {
-    return this.mutate(executionId, () => this.kernel.pause(executionId));
+  async pause(executionId: string, ownerToken?: string) {
+    return this.fenced(executionId, ownerToken, () => this.mutate(executionId, () => this.kernel.pause(executionId)), false);
   }
 
-  async resume(executionId: string) {
-    return this.mutate(executionId, () => this.kernel.resume(executionId));
+  async resume(executionId: string, ownerToken?: string) {
+    return this.fenced(executionId, ownerToken, () => this.mutate(executionId, () => this.kernel.resume(executionId)), false);
   }
 
-  async cancel(executionId: string) {
-    return this.mutate(executionId, () => this.kernel.cancel(executionId));
+  async cancel(executionId: string, ownerToken?: string) {
+    return this.fenced(executionId, ownerToken, () => this.mutate(executionId, () => this.kernel.cancel(executionId)), true);
   }
 
   async fail(executionId: string, error: WorkflowExecutionError) {
-    return this.mutate(executionId, () => this.kernel.fail(executionId, error));
+    return this.fenced(executionId, undefined, () => this.mutate(executionId, () => this.kernel.fail(executionId, error)));
   }
 
   async complete(executionId: string, output: JsonObject = {}) {
-    return this.mutate(executionId, () => this.kernel.complete(executionId, output));
+    return this.fenced(executionId, undefined, () => this.mutate(executionId, () => this.kernel.complete(executionId, output)));
   }
 
-  async selectNextAction(executionId: string, command: string) {
-    return this.mutate(executionId, () => this.kernel.selectNextAction(executionId, command));
+  async selectNextAction(executionId: string, command: string, ownerToken?: string) {
+    return this.fenced(executionId, ownerToken, () => this.mutate(executionId, () => this.kernel.selectNextAction(executionId, command)), false, true);
   }
 
-  async approveNextAction(executionId: string) {
-    return this.mutate(executionId, () => this.kernel.approveNextAction(executionId));
+  async approveNextAction(executionId: string, ownerToken?: string) {
+    return this.fenced(executionId, ownerToken, () => this.mutate(executionId, () => this.kernel.approveNextAction(executionId)), false, true);
   }
 
-  async rejectNextAction(executionId: string) {
-    return this.mutate(executionId, () => this.kernel.rejectNextAction(executionId));
+  async rejectNextAction(executionId: string, ownerToken?: string) {
+    return this.fenced(executionId, ownerToken, () => this.mutate(executionId, () => this.kernel.rejectNextAction(executionId)), false, true);
   }
 
-  async spawnSelectedNextAction(executionId: string, input: JsonObject = {}) {
+  async spawnSelectedNextAction(executionId: string, input: JsonObject = {}, ownerToken?: string) {
+    return this.fenced(executionId, ownerToken, () => this.spawnSelectedNextActionUnfenced(executionId,input), false, true);
+  }
+
+  private async spawnSelectedNextActionUnfenced(executionId: string, input: JsonObject) {
     const beforeParent = await this.getExecution(executionId);
     const parentCapability = this.requireCapabilityId(beforeParent.execution.workflow_id);
     let child: ExecutionSnapshot | null = null;
@@ -309,6 +320,28 @@ export class DurableWorkflowRuntime {
       this.kernel.restoreExecution(beforeParent);
       throw error;
     }
+  }
+
+  private async fenced<T>(executionId: string, ownerToken: string | undefined, operation: () => Promise<T>, allowCancel = false, selection = false): Promise<T> {
+    if (!this.nextActionFence) {
+      if(ownerToken) throw new WorkflowKernelError("IEM_FENCE_UNAVAILABLE", "IEM fence is unavailable.", 409);
+      return operation();
+    }
+    const snapshot=await this.getExecution(executionId);
+    if(!this.persistenceAvailable()) throw new WorkflowKernelError("IEM_FENCE_UNAVAILABLE","Durable history is required for fenced mutations.",503);
+    const scope=snapshot.execution.scope_key;
+    const parent=selection?executionId:(snapshot.execution.parent_execution_id ?? executionId);
+    const fence=this.nextActionFence;
+    if(ownerToken) {
+      if(!await fence.owns(scope,parent,ownerToken,allowCancel)) throw new WorkflowKernelError("IEM_FENCE_CONFLICT","IEM ownership is not current.",409);
+      return operation();
+    }
+    const token=await fence.acquire(scope,parent);
+    if(!token) throw new WorkflowKernelError("IEM_FENCE_CONFLICT","A durable next-action fence or reservation is active.",409);
+    // A possibly committed failure retains its fence. No automatic expiry.
+    const result=await operation();
+    if(!await fence.release(scope,parent,token)) throw new WorkflowKernelError("IEM_FENCE_CONFLICT","Fence release requires reconciliation.",409);
+    return result;
   }
 
   private async mutate(

@@ -48,7 +48,7 @@ export async function dispatchIemDiagnostic({runtime,store,loadContext,request})
     if(!childMatches(s,p)||!durable(runtime)) return finish("RECONCILE_REQUIRED","CHILD_CANCEL_UNCONFIRMED");
     if(s.execution.status==="CANCELLED") return finish("CANCELLED");
     if(["COMPLETED","FAILED"].includes(s.execution.status)) return finish("RECONCILE_REQUIRED","CHILD_CANCEL_UNCONFIRMED");
-    const c=await runtime.cancel(childId);
+    const c=await runtime.cancel(childId,token);
     return childMatches(c,p)&&c.execution.status==="CANCELLED"&&durable(runtime)
       ?finish("CANCELLED"):finish("RECONCILE_REQUIRED","CHILD_CANCEL_UNCONFIRMED");
   };
@@ -58,7 +58,7 @@ export async function dispatchIemDiagnostic({runtime,store,loadContext,request})
     if(!fresh.plan||fresh.plan.fingerprint!==p.fingerprint) return await finish("BLOCKED","FRESHNESS_OR_HOLD");
     if(fresh.parent.execution.selected_next_action!==null) return await finish("BLOCKED","LEGACY_SELECTION_EXISTS");
     if(await cancelled()) return await stopChild();
-    const selected=await runtime.selectNextAction(p.source_execution_id,command);
+    const selected=await runtime.selectNextAction(p.source_execution_id,command,token);
     selectedCommitted=true;
     const s=selected.execution.selected_next_action;
     if(!durable(runtime)||s?.command!==command||s.decision!=="SELECTED"||s.child_execution_id!==null)
@@ -68,7 +68,7 @@ export async function dispatchIemDiagnostic({runtime,store,loadContext,request})
     if(!beforeSpawn.plan||beforeSpawn.plan.fingerprint!==p.fingerprint)
       return await finish("RECONCILE_REQUIRED","FRESHNESS_OR_HOLD");
     if(await cancelled()) return await stopChild();
-    const child=await runtime.spawnSelectedNextAction(p.source_execution_id,{iem_selection_id:p.selection_id});
+    const child=await runtime.spawnSelectedNextAction(p.source_execution_id,{iem_selection_id:p.selection_id},token);
     childId=child.execution.execution_id;
     if(!childMatches(child,p)||child.execution.status!=="QUEUED"||!durable(runtime))
       return await finish("RECONCILE_REQUIRED","CHILD_NOT_QUEUED");
@@ -77,14 +77,14 @@ export async function dispatchIemDiagnostic({runtime,store,loadContext,request})
     const beforeStart=await readPlan();
     if(!beforeStart.plan||beforeStart.plan.fingerprint!==p.fingerprint) return await stopChild();
     if(await cancelled()) return await stopChild();
-    let state=await runtime.start(childId);
+    let state=await runtime.start(childId,token);
     for(let i=0;state.execution.status==="RUNNING"&&i<8;i++){
       if(await cancelled()) return await stopChild();
       if(!durable(runtime)||!childMatches(state,p)) return await finish("RECONCILE_REQUIRED","DURABILITY_LOST");
       const beforeAdvance=await readPlan();
       if(!beforeAdvance.plan||beforeAdvance.plan.fingerprint!==p.fingerprint) return await stopChild();
       if(await cancelled()) return await stopChild();
-      state=await runtime.advance(childId);
+      state=await runtime.advance(childId,token);
     }
     if(await cancelled()) return await stopChild();
     if(!durable(runtime)||!childMatches(state,p)||state.execution.status!=="COMPLETED"||
