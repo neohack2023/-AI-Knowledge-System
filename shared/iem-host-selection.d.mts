@@ -9,6 +9,7 @@ export type IemHostProjection = {
   matrix_id: string; registry_revision: string; handoff_revision: string; state_fingerprint: string;
   observed_at: string; expires_at: string; budgets: string[]; rows: HostMatrixRow[];
   authority: "NONE"; dispatch: false; source_options?: IemSourceOption[];
+  experimental_options?: {id:string;budget:string;trials:number}[];
 };
 export type HostSelectionInput = {
   selection_id: string; explicit_ids: string[]; confirmed_ids: string[];

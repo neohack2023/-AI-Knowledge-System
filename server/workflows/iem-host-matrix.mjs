@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { planIemBatch } from "./iem-planner.mjs";
 import { discoverIemSources } from "./iem-provider-sources.mjs";
+import {compileIemExperiments} from "./iem-experimental.mjs";
 
 // Provider functions are installed by a trusted runtime, never by a request.
 // Discovery and projection grant no execution or durable-write authority.
@@ -110,10 +111,16 @@ export function createIemHostMatrix({readBinding,probeHost,listSources,clock=Dat
       return {command:r.id,target_workflow_id:o.target_workflow_id,scope_key:scope,
         available:true,executor_id,prerequisites:r.prerequisites,locks:sort(o.locks),...(sourceInfo?{required_sources:sort(o.required_sources??[])}:{})};
     });
+    // Expose only experiment availability/counts; never publish private settings or input digests.
+    const experimental_options=operations.flatMap(o=>budgets.flatMap(budget=>{
+      const r=compileIemExperiments({scope_key:scope,operations,explicit_ids:[o.command],budget,policy:b.experimental});
+      return r.state==="READY"?[{id:o.command,budget,trials:r.trials}]:[];
+    }));
     // Bind decision-relevant state, not probe timestamps or arbitrary free text.
     // Identical eligibility may be refreshed without invalidating a selection.
     const state_fingerprint=digest({scope,parent,executor_id,connection_id:b.connection_id,
       ...(sourceInfo?{sources:sourceInfo.fingerprint_rows}:{}),
+      experimental:b.experimental??null,
       parent_fingerprint:b.state_fingerprint,registry_revision:b.registry_revision,
       handoff_revision:b.handoff_revision,budgets,active_locks,
       capabilities:[...caps.values()].sort((a,b)=>a.capability_id.localeCompare(b.capability_id))
@@ -125,13 +132,13 @@ export function createIemHostMatrix({readBinding,probeHost,listSources,clock=Dat
     const context={scope_verified:true,scope_key:scope,source_execution_id:parent,
       matrix_id:b.matrix_id,registry_revision:b.registry_revision,handoff_revision:b.handoff_revision,
       state_fingerprint,parent_status:b.parent_status,mode:b.mode,cancelled:false,hold:false,
-      now:new Date(n).toISOString(),expires_at,active_locks,operations,
+      now:new Date(n).toISOString(),expires_at,active_locks,operations,experimental:b.experimental,
       ...(sourceInfo?{source_options:sourceInfo.rows}:{}),
       hosts:[{id:executor_id,available:true,hold:false,allowed_scopes:[scope],budgets}]};
     const projection={schema_version:1,scope_key:scope,source_execution_id:parent,
       executor_id,matrix_id:b.matrix_id,registry_revision:b.registry_revision,
       handoff_revision:b.handoff_revision,state_fingerprint,observed_at:context.now,expires_at,
-      budgets,rows,...(sourceInfo?{source_options:sourceInfo.rows}:{}),authority:"NONE",dispatch:false};
+      budgets,rows,experimental_options,...(sourceInfo?{source_options:sourceInfo.rows}:{}),authority:"NONE",dispatch:false};
     return {state:"READY",projection,context,authority:"NONE",dispatch:false};
   }
   // Never trust a client-supplied projection or context. Resolve again at

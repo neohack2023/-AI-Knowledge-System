@@ -12,6 +12,7 @@ const childMatches=(s,p)=>s?.execution?.scope_key===p.scope_key &&
   s.execution.workflow_id===diagnostic && s.execution.mode==="LIVE";
 
 export async function dispatchIemDiagnostic({runtime,store,loadContext,request}) {
+  if(request?.strategy==="Experimental")return blocked("EXPERIMENT_DISPATCH_NOT_QUALIFIED");
   if(request&&Object.hasOwn(request,"selected_sources"))return blocked("SOURCE_DISPATCH_NOT_QUALIFIED");
   if(!durable(runtime)) return blocked("DURABILITY_REQUIRED");
   const readPlan=async()=>{

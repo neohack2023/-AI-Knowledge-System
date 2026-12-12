@@ -144,7 +144,7 @@ function IemBatchPreview({ envelope }: { envelope: NextActionEnvelope }) {
       ))}
       <label>Execution strategy
         <select value={strategy} onChange={e=>{setStrategy(e.target.value);setPreview(false);}}>
-          {["Sequential","Parallel","Adaptive","Experimental"].map(s=><option key={s}>{s}</option>)}
+          {["Sequential","Parallel","Adaptive","Experimental"].map(s=><option key={s} disabled={s==="Experimental"}>{s}</option>)}
         </select>
       </label>
       <button type="button" disabled={!actions.length} onClick={()=>setPreview(true)}>Preview proposed batch</button>

@@ -33,6 +33,7 @@ export function hostSelectionRequest(projection,input,now=Date.now()){
      typeof input.selection_id!=="string"||!input.selection_id||
      !Array.isArray(input.confirmed_ids)||new Set(input.confirmed_ids).size!==input.confirmed_ids.length)
     return {state:"BLOCKED",code:"INVALID_SELECTION"};
+  if(input.strategy==="Experimental"&&closure.explicit_ids.some(id=>!p.experimental_options?.some(o=>o.id===id&&o.budget===input.budget)))return {state:"BLOCKED",code:"EXPERIMENT_DEFINITION_REQUIRED"};
   const hasSources=p.source_options!==undefined;
   if(hasSources){
     const picked=input.selected_sources;

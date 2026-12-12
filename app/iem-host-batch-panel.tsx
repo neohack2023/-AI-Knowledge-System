@@ -19,6 +19,7 @@ export function IemHostBatchPanel({projection,onPlan}:{
   const closure=resolveHostSelection(projection,selected);
   const additions=closure.state==="READY"?closure.added_ids:[];
   const eligible=projection.rows.filter(r=>r.selectable);
+  const experimentalReady=selected.length>0&&selected.every(id=>projection.experimental_options?.some(o=>o.id===id&&o.budget===budget));
   const change=(ids:string[])=>{setSelected(ids);setConfirmed(false);setMessage("");};
   const submit=()=>{
     if(closure.state!=="READY")return;
@@ -60,15 +61,16 @@ export function IemHostBatchPanel({projection,onPlan}:{
       {closure.state==="READY"&&<small>Required integrations: {[...new Set(projection.rows.filter(r=>closure.resolved_ids.includes(r.id)).flatMap(r=>r.required_sources??[]))].join(", ")||"none"}</small>}
       <small>Selection grants no permission or connection. Sources are rechecked by the server.</small></fieldset>}
     <label>Strategy <select value={strategy} onChange={e=>setStrategy(e.target.value)}>
-      {["Sequential","Parallel","Adaptive","Experimental"].map(s=><option key={s}>{s}</option>)}
+      {["Sequential","Parallel","Adaptive","Experimental"].map(s=><option key={s} disabled={s==="Experimental"&&!experimentalReady}>{s}</option>)}
     </select></label>
+    {strategy==="Experimental"&&<p>{experimentalReady?"Matched comparative trials; server validates the aggregate budget and controls.":"No eligible comparative definition for the current selection and budget."}</p>}
     <label>Available budget <select value={budget} onChange={e=>setBudget(e.target.value)}>
       {projection.budgets.map(b=><option key={b}>{b}</option>)}
     </select></label>
     <label>Failure handling <select value={failure} onChange={e=>setFailure(e.target.value)}>
       {["Stop","Retry bounded","Pivot","Continue independent"].map(f=><option key={f}>{f}</option>)}
     </select></label>
-    <button type="button" disabled={!selected.length||!budget||closure.state!=="READY"||(additions.length>0&&!confirmed)}
+    <button type="button" disabled={!selected.length||!budget||(strategy==="Experimental"&&!experimentalReady)||closure.state!=="READY"||(additions.length>0&&!confirmed)}
       onClick={submit}>{onPlan?"Validate selected batch":"Preview selected batch"}</button>
     <p role="status">{message}</p><small>Selection does not grant execution authority. Host state is revalidated by the planner.</small>
   </section>;

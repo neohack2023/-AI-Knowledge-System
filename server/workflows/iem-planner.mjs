@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import {compileIemExperiments} from "./iem-experimental.mjs";
 
 // Planning only. All context except request must come from trusted registry,
 // parent execution, authorization, resource and receipt stores. No dispatch.
@@ -71,9 +72,11 @@ export function planIemBatch({envelope,context,request,prior=null}) {
   if (error) return fail(error);
   const explicit=sorted(request.explicit_ids),resolved=sorted(ordered);
   const approval_ids=ordered.filter(id=>allowed.get(id).requires_approval || gated.has(allowed.get(id).autonomy));
+  const experiment=request.strategy==="Experimental"?compileIemExperiments({scope_key:context.scope_key,operations:context.operations,explicit_ids:explicit,budget:request.budget,policy:context.experimental}):null;
+  if(experiment&&experiment.state!=="READY")return experiment;
   const fingerprint=digest([request.schema_version,context.matrix_id,context.scope_key,envelope.execution_id,
     context.registry_revision,context.handoff_revision,context.state_fingerprint,explicit,resolved,
-    request.strategy,request.budget,request.failure_policy,...(sourceMode?[selectedSources]:[]),ordered.map(id=>{
+    request.strategy,request.budget,request.failure_policy,...(experiment?[experiment.campaigns.map(c=>c.campaign_digest),experiment.reserved_budget,experiment.unit]:[]),...(sourceMode?[selectedSources]:[]),ordered.map(id=>{
       const a=allowed.get(id),m=metadata.get(id);
       return [id,a.target_workflow_id,a.autonomy,a.requires_approval,m.executor_id,sorted(m.prerequisites),sorted(m.locks)];
     })]);
@@ -102,9 +105,9 @@ export function planIemBatch({envelope,context,request,prior=null}) {
     if(!wave.length) return fail("UNSCHEDULABLE");
     wave.forEach(id=>{pending.delete(id);done.add(id);});waves.push(wave);
   }
-  return {state:approval_ids.length?"APPROVAL_REQUIRED":"PLAN_READY",selection_id:request.selection_id,
+  return {state:approval_ids.length?"APPROVAL_REQUIRED":experiment?"EXPERIMENT_READY":"PLAN_READY",selection_id:request.selection_id,
     source_execution_id:envelope.execution_id,scope_key:context.scope_key,explicit_ids:explicit,
-    resolved_ids:ordered,approval_ids,waves,fingerprint,...(sourceMode?{selected_sources:selectedSources}:{}),authority:"NONE",dispatch:false};
+    resolved_ids:ordered,approval_ids,waves,fingerprint,...(experiment?{experiment}:{}),...(sourceMode?{selected_sources:selectedSources}:{}),authority:"NONE",dispatch:false};
 }
 
 // Snapshot projection only: do not carry input/output, errors, raw event data,

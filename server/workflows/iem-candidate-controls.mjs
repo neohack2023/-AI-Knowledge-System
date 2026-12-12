@@ -64,7 +64,7 @@ export function renderIemHostCandidate({session,projection,receipts=[],message="
  '<fieldset><legend>Engineering operations</legend>'+p.rows.map(r=>checkbox("operation",r)+'<small>'+esc(r.description)+' · Requires '+esc(r.prerequisites.join(", ")||"none")+' · Sources '+esc((r.required_sources??[]).join(", ")||"none")+(r.approval_required?' · Approval required':'')+(r.selectable?'':' · Blocked: '+esc(r.reason))+'</small>').join("")+'</fieldset>'+
  (p.source_options?'<fieldset><legend>Integrations</legend>'+p.source_options.map(r=>checkbox("source",r)+'<small>'+esc(r.provider)+' · '+esc(r.operation)+' · Read only'+(r.selectable?'':' · '+esc(r.reason))+'</small>').join("")+'</fieldset>':'')+
  '<label><input type="checkbox" name="include_dependencies" value="yes"> Confirm all displayed required prerequisites</label>'+
- options("strategy",["Adaptive","Sequential","Parallel","Experimental"])+options("budget",p.budgets)+options("failure_policy",["Pivot","Stop","Retry bounded","Continue independent"])+'<button name="action" value="plan"'+(!p.rows.some(r=>r.selectable)?' disabled':'')+'>Validate selected batch</button> <button name="action" value="refresh">Refresh</button></form>':'<p>Host projection unavailable. No operations are selectable.</p>')+
+ options("strategy",["Adaptive","Sequential","Parallel",...(p.experimental_options?.length?["Experimental"]:[])])+options("budget",p.budgets)+options("failure_policy",["Pivot","Stop","Retry bounded","Continue independent"])+'<button name="action" value="plan"'+(!p.rows.some(r=>r.selectable)?' disabled':'')+'>Validate selected batch</button> <button name="action" value="refresh">Refresh</button></form>':'<p>Host projection unavailable. No operations are selectable.</p>')+
  '<h2>Observed execution receipts</h2>'+(receipts.length?'<ul>'+receipts.map(r=>'<li>'+esc(r.execution_id)+' — '+esc(r.status)+'<small>'+esc(r.verification)+'</small></li>').join("")+'</ul>':'<p>No scoped execution receipt supplied.</p>')+'<p>Planning does not dispatch, grant authority or promote capabilities.</p></main></html>';
 }
 async function handleHostCandidate({request,session,hostMatrix,getHostContext,getHostReceipts}){
@@ -91,7 +91,7 @@ async function handleHostCandidate({request,session,hostMatrix,getHostContext,ge
     const selection=hostSelectionRequest(p,{selection_id:randomUUID(),explicit_ids,confirmed_ids,strategy:form.get("strategy"),budget:form.get("budget"),failure_policy:form.get("failure_policy"),...(p.source_options?{selected_sources:form.getAll("source")}:{})});
     if(selection.state!=="READY"){message=selection.code??"CONFIRM_DEPENDENCIES";status=409;}
     else{
-     try{const plan=await hostMatrix.plan({...target,request:selection.request});message=plan.code??plan.state;status=["PLAN_READY","APPROVAL_REQUIRED"].includes(plan.state)?200:409;}
+     try{const plan=await hostMatrix.plan({...target,request:selection.request});message=plan.code??plan.state;status=["PLAN_READY","EXPERIMENT_READY","APPROVAL_REQUIRED"].includes(plan.state)?200:409;}
      catch{message="PLAN_UNAVAILABLE";status=503;}
     }
    }
