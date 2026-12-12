@@ -42,3 +42,14 @@
   .blocked-actions>div { grid-template-columns:18px 1fr; }
   .blocked-actions code,.blocked-actions span { grid-column:2; }
 }
+
+.iem-batch-preview { margin-top:12px; padding:12px; border:1px solid #2c4949; display:block; }
+.iem-batch-preview summary { cursor:pointer; font-size:13px; color:#b9d0cd; }
+.iem-batch-preview p,.iem-batch-preview label { font-size:12px; line-height:1.45; color:#a3b8b5; overflow-wrap:anywhere; }
+.iem-preview-controls { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.iem-preview-operation { display:flex; align-items:flex-start; gap:10px; padding:10px 0; border-bottom:1px solid #243b3e; }
+.iem-preview-operation input { flex:0 0 auto; margin-top:4px; }
+.iem-preview-operation > span { display:grid; gap:4px; min-width:0; }
+.iem-preview-operation small { color:#83a29c; overflow-wrap:anywhere; }
+.iem-batch-preview select,.iem-batch-preview button { margin:7px; padding:8px; border:1px solid #41625d; background:#0b1819; color:#b9d0cd; font-size:12px; }
+.iem-batch-preview button:disabled { opacity:.5; cursor:not-allowed; }
