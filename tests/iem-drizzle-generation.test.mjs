@@ -6,6 +6,7 @@ import {mkdtemp,readFile,writeFile,cp,rm,readdir,mkdir} from "node:fs/promises";
 import {join,relative} from "node:path";
 import {fileURLToPath} from "node:url";
 import {iemReservationSchema} from "../server/workflows/iem-reservation-store.mjs";
+import {iemManifestSchema} from "../server/workflows/iem-manifest-store.mjs";
 const root=fileURLToPath(new URL("..",import.meta.url));
 test("generate candidate migration from copied baseline journal without rewriting history",async()=>{
  const outputs=join(root,"outputs");await mkdir(outputs,{recursive:true});
@@ -31,10 +32,10 @@ test("generate candidate migration from copied baseline journal without rewritin
   const old=JSON.parse(await readFile(join(out,"meta",snapshots[0]),"utf8"));
   const next=JSON.parse(await readFile(join(out,"meta",snapshots[1]),"utf8"));
   assert.equal(next.prevId,old.id);
-  assert.deepEqual(Object.keys(next.tables).sort(),[...Object.keys(old.tables),"iem_batch_reservations","iem_parent_fences"].sort());
+  assert.deepEqual(Object.keys(next.tables).sort(),[...Object.keys(old.tables),"iem_batch_reservations","iem_parent_fences","iem_batch_manifests"].sort());
   const a=new DatabaseSync(":memory:"),b=new DatabaseSync(":memory:");
-  for(const ddl of iemReservationSchema)a.exec(ddl);b.exec(generated);
-  for(const table of ["iem_batch_reservations","iem_parent_fences"]){
+  for(const ddl of [...iemReservationSchema,iemManifestSchema])a.exec(ddl);b.exec(generated);
+  for(const table of ["iem_batch_reservations","iem_parent_fences","iem_batch_manifests"]){
    assert.deepEqual(a.prepare("PRAGMA table_info("+table+")").all(),b.prepare("PRAGMA table_info("+table+")").all());
   }
   for(const db of [a,b]){
@@ -42,6 +43,8 @@ test("generate candidate migration from copied baseline journal without rewritin
    const put=(id,parent,state)=>reserve.run(id,"scope",parent,"f",state,"t","t");
    put("a","p1","RUNNING");assert.throws(()=>put("b","p2","RUNNING"));
    assert.throws(()=>put("c","p1","RESERVED"));assert.throws(()=>put("d","p3","BAD"));
+   const manifest=db.prepare("INSERT INTO iem_batch_manifests(batch_id,scope_key,digest,manifest_json,approval_ref,state,created_at,updated_at) VALUES('b','s','d','{}','a',?,'t','t')");
+   assert.throws(()=>manifest.run("BAD"));manifest.run("READY");assert.throws(()=>manifest.run("READY"));
    const fence=db.prepare("INSERT INTO iem_parent_fences(scope_key,parent_id,token,created_at) VALUES('s','p',?,'t')");
    fence.run("a");assert.throws(()=>fence.run("b"));
    db.exec("UPDATE iem_parent_fences SET retired_at='t' WHERE token='a'");fence.run("b");
