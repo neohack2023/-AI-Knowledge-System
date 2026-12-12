@@ -49,6 +49,10 @@ Canonical procedures:
 
 Load only the relevant skill. Do not preload every skill into every task. Explicit user/task instructions may choose a different procedural path when compatible with stronger repository authority and safety boundaries.
 
+## Interactive engineering interface
+
+For actionable host-backed engineering follow-ups, use the host-aware IEM selection contract when available; discover the connected executor's capabilities instead of assuming host parity. See `docs/IEM_HOST_AWARE.md`. This is a candidate implementation boundary, not an authorization or global chat hook.
+
 ## Work-unit discipline
 
 - Default: one coherent concern per branch/pull request with explicit non-goals.
