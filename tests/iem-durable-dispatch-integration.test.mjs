@@ -6,13 +6,18 @@ import { DurableWorkflowRuntime } from "../server/workflows/durable-runtime.ts";
 import { D1ExecutionHistoryStore, executionHistorySchemaStatements } from "../server/workflows/d1-execution-history-store.ts";
 import { IemReservationStore, iemReservationSchema } from "../server/workflows/iem-reservation-store.mjs";
 import { dispatchIemDiagnostic } from "../server/workflows/iem-dispatcher.mjs";
+import { readFile } from "node:fs/promises";
+import { reconcileIemDiagnostic } from "../server/workflows/iem-reconcile.mjs";
 import { IemParentFence } from "../server/workflows/iem-parent-fence.mjs";
 const wf="internal-runtime-diagnostic",cmd="RERUN_DIAGNOSTIC",scope="scope-a";
-test("candidate reserves and runs one real diagnostic through durable runtime and local D1",async()=>{
+for(const loseCompletion of [false,true])test(loseCompletion?"lost completion response reconciles original child in local D1":"candidate reserves and runs one real diagnostic through durable runtime and local D1",async()=>{
  const mf=new Miniflare({modules:true,script:"export default {fetch(){return new Response('ok')}}",d1Databases:{DB:"iem-test"}});
  try {
   const db=await mf.getD1Database("DB");
-  for(const ddl of [...executionHistorySchemaStatements,...iemReservationSchema])await db.prepare(ddl).run();
+  const staged=await readFile(new URL("../db/iem/0001_candidate.sql",import.meta.url),"utf8");
+  const statements=staged.split("--> statement-breakpoint").map(s=>s.trim().replace(/;$/,""));
+  assert.deepEqual(statements,iemReservationSchema);
+  for(const ddl of [...executionHistorySchemaStatements,...statements])await db.prepare(ddl).run();
   const runtime=new DurableWorkflowRuntime(new WorkflowExecutionKernel(),await new D1ExecutionHistoryStore(db).initialize(),id=>id===wf?"cap:internal-runtime-diagnostic":null,new IemParentFence(db));
   const created=await runtime.createExecution({workflow_id:wf,scope_key:scope,mode:"LIVE",input:{fixture:true}});
   const parent=await runtime.runToCompletion(created.execution.execution_id);
@@ -21,7 +26,19 @@ test("candidate reserves and runs one real diagnostic through durable runtime an
   const request={schema_version:1,selection_id:"test-selection",source_execution_id:parentId,scope_key:scope,matrix_id:"m",registry_revision:"r",handoff_revision:"h",state_fingerprint:"f",explicit_ids:[cmd],confirmed_ids:[cmd],strategy:"Adaptive",budget:"Balanced",failure_policy:"Pivot"};
   const loadContext=async()=>({scope_verified:true,source_execution_id:parentId,scope_key:scope,matrix_id:"m",registry_revision:"r",handoff_revision:"h",state_fingerprint:"f",mode:"LIVE",parent_status:"COMPLETED",cancelled:false,hold:false,now:new Date().toISOString(),expires_at:new Date(Date.now()+60000).toISOString(),active_locks:[],operations:[{command:cmd,target_workflow_id:wf,scope_key:scope,available:true,executor_id:"test",prerequisites:[],locks:["cpu"]}],hosts:[{id:"test",available:true,hold:false,allowed_scopes:[scope],budgets:["Balanced"]}]});
   const store=new IemReservationStore(db);
-  const result=await dispatchIemDiagnostic({runtime,store,loadContext,request});
+  if(loseCompletion){
+    const finish=store.finish.bind(store);
+    store.finish=async(id,token,outcome,reason)=>{
+      if(outcome==="COMPLETED")throw Error("synthetic lost completion response before reservation update");
+      return finish(id,token,outcome,reason);
+    };
+  }
+  let result=await dispatchIemDiagnostic({runtime,store,loadContext,request});
+  if(loseCompletion){
+    assert.equal(result.state,"RECONCILE_REQUIRED");
+    const history=await new D1ExecutionHistoryStore(db).initialize();
+    result=await reconcileIemDiagnostic({store:new IemReservationStore(db),history,id:request});
+  }
   assert.equal(result.state,"COMPLETED");
   const freshRuntime=new DurableWorkflowRuntime(new WorkflowExecutionKernel(),await new D1ExecutionHistoryStore(db).initialize(),id=>id===wf?"cap:internal-runtime-diagnostic":null,new IemParentFence(db));
   const receipt=await new IemReservationStore(db).get(request);
