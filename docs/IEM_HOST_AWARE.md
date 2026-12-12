@@ -14,3 +14,6 @@ Adapters must be installed/configured by an authorized operator, authenticate th
 
 ## Current boundary
 This slice implements the provider-neutral discovery/projection and refresh-before-plan adapter, not a remote transport, host installation, registry compiler, production authentication provider or dispatcher. Existing diagnostic-only dispatch remains restricted. No new workflow execution authority, no automatic global chat hook, no production activation. A conversation can render the portable contract only when its runtime has the relevant context and connector. Local GUI and chat must grow by consuming the same versioned projection, not by hardcoding device-specific menus.
+
+## Shared presentation adapter
+`shared/iem-host-selection.mjs` computes explicit selection, dependency closure, required approvals and a revision-bound request without granting execution authority. `app/iem-host-batch-panel.tsx` consumes the same host projection as mobile and text renderers; it uses actual rows and budgets and shows blocked prerequisites. The existing next-action panel accepts an optional server-provided projection and plan callback. Without these, the legacy preview is advisory only. The authenticated route supplying these props is not yet mounted; production rollout remains gated.

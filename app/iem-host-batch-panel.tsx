@@ -1,0 +1,68 @@
+"use client";
+import { useState } from "react";
+import { hostSelectionRequest, resolveHostSelection } from "../shared/iem-host-selection.mjs";
+import type { IemHostProjection, HostSelectionRequest } from "../shared/iem-host-selection.mjs";
+
+// The parent supplies a server-owned projection for the connected host.
+// This renderer never creates an execution or chooses another executor.
+export function IemHostBatchPanel({projection,onPlan}:{
+  projection:IemHostProjection;
+  onPlan?:(executorId:string,request:HostSelectionRequest)=>void;
+}) {
+  const [selected,setSelected]=useState<string[]>([]);
+  const [confirmed,setConfirmed]=useState(false);
+  const [strategy,setStrategy]=useState("Adaptive");
+  const [budget,setBudget]=useState(projection.budgets[0]??"");
+  const [failure,setFailure]=useState("Pivot");
+  const [message,setMessage]=useState("");
+  const closure=resolveHostSelection(projection,selected);
+  const additions=closure.state==="READY"?closure.added_ids:[];
+  const eligible=projection.rows.filter(r=>r.selectable);
+  const change=(ids:string[])=>{setSelected(ids);setConfirmed(false);setMessage("");};
+  const submit=()=>{
+    if(closure.state!=="READY")return;
+    const result=hostSelectionRequest(projection,{
+      selection_id:globalThis.crypto.randomUUID(),explicit_ids:selected,
+      confirmed_ids:confirmed?closure.resolved_ids:selected,
+      strategy,budget,failure_policy:failure,
+    });
+    if(result.state==="BLOCKED"){setMessage(result.code+" — refresh the host matrix.");return;}
+    if(result.state==="CONFIRM_DEPENDENCIES"){setMessage("Confirm required prerequisites.");return;}
+    if(onPlan)onPlan(projection.executor_id,result.request);
+    else setMessage("Preview only: "+result.request.confirmed_ids.join(", ")+"; no planner transport is connected.");
+  };
+  return <section className="iem-batch-preview" aria-label="Host-aware engineering matrix">
+    <h3>Interactive Engineering Matrix</h3>
+    <p>{projection.executor_id} · {projection.scope_key}</p>
+    <small>Observed {projection.observed_at} · refresh required after {projection.expires_at}</small>
+    <div className="iem-preview-controls">
+      <button type="button" onClick={()=>change(eligible.map(r=>r.id))}>Select eligible</button>
+      <button type="button" onClick={()=>change([])}>Clear</button>
+      <span>{selected.length} selected · {projection.rows.length-eligible.length} blocked</span>
+    </div>
+    {projection.rows.map(r=><label key={r.id} className="iem-preview-operation">
+      <input type="checkbox" disabled={!r.selectable} checked={selected.includes(r.id)}
+        onChange={e=>change(e.target.checked?[...selected,r.id]:selected.filter(id=>id!==r.id))}/>
+      <span><strong>{r.label}</strong><small>{r.id} | {r.autonomy}{r.approval_required?" | Approval required":""}</small>
+        <span>{r.description}</span>
+        <small>Requires: {r.capability_ids.join(", ")||"none"} · Dependencies: {r.prerequisites.join(", ")||"none"}</small>
+        {!r.selectable&&<small>Blocked: {r.reason??"Unavailable"}</small>}
+      </span>
+    </label>)}
+    {additions.length>0&&<label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
+      Include prerequisites: {additions.join(", ")}</label>}
+    {closure.state==="READY"&&closure.approval_ids.length>0&&<p>Separate approval required: {closure.approval_ids.join(", ")}</p>}
+    <label>Strategy <select value={strategy} onChange={e=>setStrategy(e.target.value)}>
+      {["Sequential","Parallel","Adaptive","Experimental"].map(s=><option key={s}>{s}</option>)}
+    </select></label>
+    <label>Available budget <select value={budget} onChange={e=>setBudget(e.target.value)}>
+      {projection.budgets.map(b=><option key={b}>{b}</option>)}
+    </select></label>
+    <label>Failure handling <select value={failure} onChange={e=>setFailure(e.target.value)}>
+      {["Stop","Retry bounded","Pivot","Continue independent"].map(f=><option key={f}>{f}</option>)}
+    </select></label>
+    <button type="button" disabled={!selected.length||!budget||closure.state!=="READY"||(additions.length>0&&!confirmed)}
+      onClick={submit}>{onPlan?"Validate selected batch":"Preview selected batch"}</button>
+    <p role="status">{message}</p><small>Selection does not grant execution authority. Host state is revalidated by the planner.</small>
+  </section>;
+}

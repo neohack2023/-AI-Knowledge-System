@@ -4,15 +4,21 @@ import { useState } from "react";
 
 import { ArrowRight, Ban, Check, LockKeyhole, Route, X } from "lucide-react";
 import type { NextActionDefinition, NextActionEnvelope } from "../shared/next-actions";
+import { IemHostBatchPanel } from "./iem-host-batch-panel";
+import type { IemHostProjection, HostSelectionRequest } from "../shared/iem-host-selection.mjs";
 
 export function NextActionsPanel({
   envelope,
   selectedCommand,
   onSelect,
+  hostProjection,
+  onHostPlan,
 }: {
   envelope: NextActionEnvelope;
   selectedCommand?: string;
   onSelect: (action: NextActionDefinition) => void;
+  hostProjection?: IemHostProjection;
+  onHostPlan?: (executorId: string, request: HostSelectionRequest) => void;
 }) {
   return (
     <section className="next-actions-panel panel-cut" aria-label="Available next workflow actions">
@@ -56,7 +62,11 @@ export function NextActionsPanel({
         })}
       </div>
 
-      <IemBatchPreview key={`${envelope.scope_key}:${envelope.execution_id}:${envelope.generated_at}`} envelope={envelope} />
+      {hostProjection ? (hostProjection.scope_key === envelope.scope_key && hostProjection.source_execution_id === envelope.execution_id ?
+        <IemHostBatchPanel key={`${hostProjection.executor_id}:${hostProjection.state_fingerprint}`} projection={hostProjection} onPlan={onHostPlan} /> :
+        <p role="status">Host projection does not match this workflow. Refresh required.</p>) :
+        <IemBatchPreview key={`${envelope.scope_key}:${envelope.execution_id}:${envelope.generated_at}`} envelope={envelope} />}
+      
 
       {envelope.blocked_actions.length > 0 && (
         <div className="blocked-actions">
@@ -117,7 +127,7 @@ function IemBatchPreview({ envelope }: { envelope: NextActionEnvelope }) {
   return (
     <details className="iem-batch-preview">
       <summary>Interactive batch selection (preview only)</summary>
-      <p>Select operations for a proposed batch. No workflow is dispatched by this preview.</p>
+      <p>No connected-host projection was supplied. Select operations for an advisory preview only; host availability is not established.</p>
       <div className="iem-preview-controls">
         <button type="button" onClick={() => {setSelected(eligible.map(a=>a.command));setPreview(false);}}>Select all</button>
         <button type="button" onClick={() => {setSelected([]);setPreview(false);}}>Clear</button>
