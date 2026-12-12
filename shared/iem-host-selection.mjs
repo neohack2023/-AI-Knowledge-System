@@ -33,11 +33,17 @@ export function hostSelectionRequest(projection,input,now=Date.now()){
      typeof input.selection_id!=="string"||!input.selection_id||
      !Array.isArray(input.confirmed_ids)||new Set(input.confirmed_ids).size!==input.confirmed_ids.length)
     return {state:"BLOCKED",code:"INVALID_SELECTION"};
+  const hasSources=p.source_options!==undefined;
+  if(hasSources){
+    const picked=input.selected_sources;
+    if(!Array.isArray(p.source_options)||!Array.isArray(picked)||new Set(picked).size!==picked.length||picked.some(id=>!p.source_options.some(r=>r.id===id&&r.selectable===true)))return {state:"BLOCKED",code:"SOURCE_NOT_ELIGIBLE"};
+    if(closure.resolved_ids.some(id=>(p.rows.find(r=>r.id===id)?.required_sources??[]).some(s=>!picked.includes(s))))return {state:"BLOCKED",code:"REQUIRED_SOURCE_NOT_SELECTED"};
+  }else if(input.selected_sources!==undefined)return {state:"BLOCKED",code:"SOURCE_DISCOVERY_REQUIRED"};
   if(JSON.stringify([...input.confirmed_ids].sort())!==JSON.stringify([...closure.resolved_ids].sort()))
     return {...closure,state:"CONFIRM_DEPENDENCIES"};
   return {state:"READY",request:{schema_version:1,selection_id:input.selection_id,
     matrix_id:p.matrix_id,scope_key:p.scope_key,source_execution_id:p.source_execution_id,
     registry_revision:p.registry_revision,handoff_revision:p.handoff_revision,state_fingerprint:p.state_fingerprint,
     explicit_ids:closure.explicit_ids,confirmed_ids:closure.resolved_ids,
-    budget:input.budget,strategy:input.strategy,failure_policy:input.failure_policy}};
+    budget:input.budget,strategy:input.strategy,failure_policy:input.failure_policy,...(hasSources?{selected_sources:[...input.selected_sources].sort()}: {})}};
 }

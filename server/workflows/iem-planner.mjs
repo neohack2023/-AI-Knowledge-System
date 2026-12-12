@@ -35,6 +35,11 @@ export function planIemBatch({envelope,context,request,prior=null}) {
   if (!Array.isArray(envelope.available_actions) || !Array.isArray(envelope.blocked_actions) ||
       !Array.isArray(context.operations) || !Array.isArray(context.hosts) || !distinct(context.active_locks))
     return fail("MISSING_TRUSTED_REGISTRY");
+  const sourceMode=context.source_options!==undefined;
+  if(sourceMode&&(!Array.isArray(context.source_options)||!distinct(context.source_options.map(r=>r.id))||!distinct(request.selected_sources)))return fail("INVALID_SOURCE_SELECTION");
+  if(!sourceMode&&request.selected_sources!==undefined)return fail("SOURCE_DISCOVERY_REQUIRED");
+  const selectedSources=sourceMode?sorted(request.selected_sources):[];
+  if(sourceMode&&selectedSources.some(id=>!context.source_options.some(r=>r.id===id&&r.selectable===true)))return fail("SOURCE_NOT_ELIGIBLE");
   const allowed=new Map(envelope.available_actions.map(a=>[a.command,a]));
   const blocked=new Set(envelope.blocked_actions.map(a=>a.command));
   const metadata=new Map(context.operations.map(a=>[a.command,a]));
@@ -57,6 +62,7 @@ export function planIemBatch({envelope,context,request,prior=null}) {
     if (!h || h.available!==true || h.hold!==false || !Array.isArray(h.allowed_scopes) ||
         !h.allowed_scopes.includes(context.scope_key) || !Array.isArray(h.budgets) ||
         !h.budgets.includes(request.budget)) {error="EXECUTOR_NOT_ELIGIBLE";return;}
+    if((m.required_sources!==undefined&&(!sourceMode||!distinct(m.required_sources)||m.required_sources.some(s=>!selectedSources.includes(s))))) {error="REQUIRED_SOURCE_NOT_SELECTED";return;}
     if (m.locks.some(l=>context.active_locks.includes(l))) {error="RESOURCE_BUSY";return;}
     visiting.add(id);sorted(m.prerequisites).forEach(visit);visiting.delete(id);
     if (!error) {seen.add(id);ordered.push(id);}
@@ -67,7 +73,7 @@ export function planIemBatch({envelope,context,request,prior=null}) {
   const approval_ids=ordered.filter(id=>allowed.get(id).requires_approval || gated.has(allowed.get(id).autonomy));
   const fingerprint=digest([request.schema_version,context.matrix_id,context.scope_key,envelope.execution_id,
     context.registry_revision,context.handoff_revision,context.state_fingerprint,explicit,resolved,
-    request.strategy,request.budget,request.failure_policy,ordered.map(id=>{
+    request.strategy,request.budget,request.failure_policy,...(sourceMode?[selectedSources]:[]),ordered.map(id=>{
       const a=allowed.get(id),m=metadata.get(id);
       return [id,a.target_workflow_id,a.autonomy,a.requires_approval,m.executor_id,sorted(m.prerequisites),sorted(m.locks)];
     })]);
@@ -98,7 +104,7 @@ export function planIemBatch({envelope,context,request,prior=null}) {
   }
   return {state:approval_ids.length?"APPROVAL_REQUIRED":"PLAN_READY",selection_id:request.selection_id,
     source_execution_id:envelope.execution_id,scope_key:context.scope_key,explicit_ids:explicit,
-    resolved_ids:ordered,approval_ids,waves,fingerprint,authority:"NONE",dispatch:false};
+    resolved_ids:ordered,approval_ids,waves,fingerprint,...(sourceMode?{selected_sources:selectedSources}:{}),authority:"NONE",dispatch:false};
 }
 
 // Snapshot projection only: do not carry input/output, errors, raw event data,

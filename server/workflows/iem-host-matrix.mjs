@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { planIemBatch } from "./iem-planner.mjs";
+import { discoverIemSources } from "./iem-provider-sources.mjs";
 
 // Provider functions are installed by a trusted runtime, never by a request.
 // Discovery and projection grant no execution or durable-write authority.
@@ -22,16 +23,17 @@ const validCapability = c => id(c?.capability_id)&&id(c.version)&&
 const validOperation = o => id(o?.command)&&id(o.target_workflow_id)&&id(o.executor_id)&&
   unique(o.capability_ids)&&o.capability_ids.length>0&&unique(o.prerequisites)&&
   unique(o.locks)&&o.locks.length>0&&validQuantities(o.minimum_resources)&&
-  typeof o.handler_available==="boolean"&&typeof o.authorized==="boolean";
+  typeof o.handler_available==="boolean"&&typeof o.authorized==="boolean"&&
+  (o.required_sources===undefined||unique(o.required_sources));
 const distinct = (xs,key) => Array.isArray(xs)&&new Set(xs.map(x=>x?.[key])).size===xs.length;
 
 // Each connection refresh reads the exact scope and parent from authoritative
 // bindings, then probes only the registered executor. The provider must
 // authenticate the device/session and bind the challenge to actual observations.
 // A claimed response from an untrusted client is not an attestation.
-export function createIemHostMatrix({readBinding,probeHost,clock=Date.now,maxAgeMs=60000}){
+export function createIemHostMatrix({readBinding,probeHost,listSources,clock=Date.now,maxAgeMs=60000}){
   if(typeof readBinding!=="function"||typeof probeHost!=="function"||
-     typeof clock!=="function"||!Number.isSafeInteger(maxAgeMs)||maxAgeMs<1)
+     (listSources!==undefined&&typeof listSources!=="function")||typeof clock!=="function"||!Number.isSafeInteger(maxAgeMs)||maxAgeMs<1)
     throw Error("HOST_PROVIDERS_REQUIRED");
   async function resolve({envelope,executor_id}){
     if(!id(executor_id)||!id(envelope?.scope_key)||!id(envelope?.execution_id)||
@@ -40,7 +42,7 @@ export function createIemHostMatrix({readBinding,probeHost,clock=Date.now,maxAge
        ![...envelope.available_actions,...envelope.blocked_actions].every(a=>id(a.command)))
       return blocked("INVALID_MATRIX_IDENTITY");
     const scope=envelope.scope_key,parent=envelope.execution_id;
-    let b,s; const challenge=randomUUID();
+    let b,s,rawSources; const challenge=randomUUID();
     try {
       b=await readBinding({scope_key:scope,source_execution_id:parent,executor_id});
       if(!b||b.scope_key!==scope||b.source_execution_id!==parent||b.executor_id!==executor_id||
@@ -52,6 +54,7 @@ export function createIemHostMatrix({readBinding,probeHost,clock=Date.now,maxAge
         b.mode!=="LIVE"||b.parent_status!=="COMPLETED"||b.cancelled!==false||b.hold!==false)
         return blocked("BINDING_NOT_ELIGIBLE");
       s=await probeHost({executor_id,connection_id:b.connection_id,scope_key:scope,challenge});
+      if(listSources)rawSources=await listSources({scope_key:scope,source_execution_id:parent,executor_id,challenge});
     } catch { return blocked("HOST_DISCOVERY_UNAVAILABLE"); }
     const n=clock();
     if(!Number.isFinite(n)||!fresh(b,n,maxAgeMs))return blocked("BINDING_STALE");
@@ -61,6 +64,9 @@ export function createIemHostMatrix({readBinding,probeHost,clock=Date.now,maxAge
        !distinct(s.capabilities,"capability_id")||!s.capabilities.every(validCapability)||
        !validQuantities(s.resources)||!unique(s.active_locks)||!unique(s.budgets))
       return blocked("HOST_NOT_VERIFIED");
+    const sourceInfo=listSources?discoverIemSources(rawSources,{scope_key:scope,source_execution_id:parent,executor_id,challenge,now:n,maxAgeMs}):null;
+    if(listSources&&!sourceInfo)return blocked("SOURCE_DISCOVERY_INVALID");
+    const eligibleSources=new Set(sourceInfo?.rows.filter(r=>r.selectable).map(r=>r.id)??[]);
     const caps=new Map(s.capabilities.map(c=>[c.capability_id,c]));
     const bindings=new Map(b.operations.map(o=>[o.command,o]));
     const active_locks=sort([...new Set([...b.active_locks,...s.active_locks])]);
@@ -71,6 +77,7 @@ export function createIemHostMatrix({readBinding,probeHost,clock=Date.now,maxAge
       if(a.terminal||!a.target_workflow_id||a.autonomy==="ADV")reason="NOT_BATCH_OPERATION";
       else if(!o||o.executor_id!==executor_id||o.target_workflow_id!==a.target_workflow_id)reason="NO_EXECUTOR_BINDING";
       else if(!o.handler_available||!o.authorized)reason="HANDLER_OR_PERMISSION_UNAVAILABLE";
+      else if((o.required_sources??[]).some(k=>!eligibleSources.has(k)))reason="REQUIRED_SOURCE_UNAVAILABLE";
       else if(o.capability_ids.some(k=>caps.get(k)?.functionality!=="OPERATIONAL"||
         caps.get(k)?.verification!=="VERIFIED"))reason="CAPABILITY_NOT_OPERATIONAL";
       else if(Object.entries(o.minimum_resources).some(([k,v])=>!Number.isFinite(s.resources[k])||
@@ -79,7 +86,7 @@ export function createIemHostMatrix({readBinding,probeHost,clock=Date.now,maxAge
       return {id:a.command,label:a.label,description:a.description,autonomy:a.autonomy,
         approval_required:a.requires_approval||["A3","A4","A5"].includes(a.autonomy),
         executor_id,selectable:reason===null,reason,prerequisites:sort(o?.prerequisites??[]),
-        capability_ids:sort(o?.capability_ids??[])};
+        capability_ids:sort(o?.capability_ids??[]),...(sourceInfo?{required_sources:sort(o?.required_sources??[])}:{})};
     });
     // A row with a blocked prerequisite is itself blocked. Detect cycles as well.
     const byId=new Map(rows.map(r=>[r.id,r]));
@@ -101,11 +108,12 @@ export function createIemHostMatrix({readBinding,probeHost,clock=Date.now,maxAge
     const operations=rows.filter(r=>r.selectable).map(r=>{
       const o=bindings.get(r.id);
       return {command:r.id,target_workflow_id:o.target_workflow_id,scope_key:scope,
-        available:true,executor_id,prerequisites:r.prerequisites,locks:sort(o.locks)};
+        available:true,executor_id,prerequisites:r.prerequisites,locks:sort(o.locks),...(sourceInfo?{required_sources:sort(o.required_sources??[])}:{})};
     });
     // Bind decision-relevant state, not probe timestamps or arbitrary free text.
     // Identical eligibility may be refreshed without invalidating a selection.
     const state_fingerprint=digest({scope,parent,executor_id,connection_id:b.connection_id,
+      ...(sourceInfo?{sources:sourceInfo.fingerprint_rows}:{}),
       parent_fingerprint:b.state_fingerprint,registry_revision:b.registry_revision,
       handoff_revision:b.handoff_revision,budgets,active_locks,
       capabilities:[...caps.values()].sort((a,b)=>a.capability_id.localeCompare(b.capability_id))
@@ -113,16 +121,17 @@ export function createIemHostMatrix({readBinding,probeHost,clock=Date.now,maxAge
       bindings:[...b.operations].sort((a,b)=>a.command.localeCompare(b.command)),
       rows:rows.map(r=>[r.id,r.selectable,r.reason,r.prerequisites,r.capability_ids]).sort((a,b)=>a[0].localeCompare(b[0]))});
     const expires_at=new Date(Math.min(time(b.expires_at),time(s.expires_at),
-      time(b.observed_at)+maxAgeMs,time(s.observed_at)+maxAgeMs)).toISOString();
+      time(b.observed_at)+maxAgeMs,time(s.observed_at)+maxAgeMs,sourceInfo?.expires_ms??Infinity)).toISOString();
     const context={scope_verified:true,scope_key:scope,source_execution_id:parent,
       matrix_id:b.matrix_id,registry_revision:b.registry_revision,handoff_revision:b.handoff_revision,
       state_fingerprint,parent_status:b.parent_status,mode:b.mode,cancelled:false,hold:false,
       now:new Date(n).toISOString(),expires_at,active_locks,operations,
+      ...(sourceInfo?{source_options:sourceInfo.rows}:{}),
       hosts:[{id:executor_id,available:true,hold:false,allowed_scopes:[scope],budgets}]};
     const projection={schema_version:1,scope_key:scope,source_execution_id:parent,
       executor_id,matrix_id:b.matrix_id,registry_revision:b.registry_revision,
       handoff_revision:b.handoff_revision,state_fingerprint,observed_at:context.now,expires_at,
-      budgets,rows,authority:"NONE",dispatch:false};
+      budgets,rows,...(sourceInfo?{source_options:sourceInfo.rows}:{}),authority:"NONE",dispatch:false};
     return {state:"READY",projection,context,authority:"NONE",dispatch:false};
   }
   // Never trust a client-supplied projection or context. Resolve again at

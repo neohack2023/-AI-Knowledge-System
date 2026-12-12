@@ -15,6 +15,7 @@ export function IemHostBatchPanel({projection,onPlan}:{
   const [budget,setBudget]=useState(projection.budgets[0]??"");
   const [failure,setFailure]=useState("Pivot");
   const [message,setMessage]=useState("");
+  const [sources,setSources]=useState<string[]>([]);
   const closure=resolveHostSelection(projection,selected);
   const additions=closure.state==="READY"?closure.added_ids:[];
   const eligible=projection.rows.filter(r=>r.selectable);
@@ -24,7 +25,7 @@ export function IemHostBatchPanel({projection,onPlan}:{
     const result=hostSelectionRequest(projection,{
       selection_id:globalThis.crypto.randomUUID(),explicit_ids:selected,
       confirmed_ids:confirmed?closure.resolved_ids:selected,
-      strategy,budget,failure_policy:failure,
+      strategy,budget,failure_policy:failure,...(projection.source_options?{selected_sources:sources}:{}),
     });
     if(result.state==="BLOCKED"){setMessage(result.code+" — refresh the host matrix.");return;}
     if(result.state==="CONFIRM_DEPENDENCIES"){setMessage("Confirm required prerequisites.");return;}
@@ -52,6 +53,12 @@ export function IemHostBatchPanel({projection,onPlan}:{
     {additions.length>0&&<label><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>
       Include prerequisites: {additions.join(", ")}</label>}
     {closure.state==="READY"&&closure.approval_ids.length>0&&<p>Separate approval required: {closure.approval_ids.join(", ")}</p>}
+    {projection.source_options&&<fieldset><legend>Integrations for this batch</legend>
+      <button type="button" onClick={()=>setSources(projection.source_options!.filter(r=>r.selectable).map(r=>r.id))}>Select eligible integrations</button>
+      <button type="button" onClick={()=>setSources([])}>Clear integrations</button>
+      {projection.source_options.map(r=><label key={r.id} className="iem-preview-operation"><input type="checkbox" disabled={!r.selectable} checked={sources.includes(r.id)} onChange={e=>{setSources(old=>e.target.checked?[...old,r.id]:old.filter(id=>id!==r.id));setMessage("");}}/><span>{r.label}<small>{r.provider} | {r.operation} | Read only{r.selectable?"":" | "+r.reason}</small></span></label>)}
+      {closure.state==="READY"&&<small>Required integrations: {[...new Set(projection.rows.filter(r=>closure.resolved_ids.includes(r.id)).flatMap(r=>r.required_sources??[]))].join(", ")||"none"}</small>}
+      <small>Selection grants no permission or connection. Sources are rechecked by the server.</small></fieldset>}
     <label>Strategy <select value={strategy} onChange={e=>setStrategy(e.target.value)}>
       {["Sequential","Parallel","Adaptive","Experimental"].map(s=><option key={s}>{s}</option>)}
     </select></label>
