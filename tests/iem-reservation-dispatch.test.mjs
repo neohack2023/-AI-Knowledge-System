@@ -82,3 +82,14 @@ test("ambiguous spawn is never retried",async()=>{
  const f=dispatchFixture();f.setFailSpawn();const r=await dispatchIemDiagnostic(f);
  assert.equal(r.state,"RECONCILE_REQUIRED");assert.equal((await dispatchIemDiagnostic(f)).state,"EXISTING_RECEIPT");assert.deepEqual(f.counts(),[1,0]);
 });
+
+test("hold introduced after reservation stops dispatch before spawn",async()=>{
+ const f=dispatchFixture(),select=f.runtime.selectNextAction;
+ f.runtime.selectNextAction=async(...args)=>{const r=await select(...args);f.setHold();return r};
+ const r=await dispatchIemDiagnostic(f);assert.equal(r.state,"RECONCILE_REQUIRED");assert.deepEqual(f.counts(),[0,0]);
+});
+test("cancel after selection but before spawn leaves explicit reconciliation hold",async()=>{
+ const f=dispatchFixture(),select=f.runtime.selectNextAction;
+ f.runtime.selectNextAction=async(...args)=>{const r=await select(...args);await f.store.cancel(f.request);return r};
+ const r=await dispatchIemDiagnostic(f);assert.equal(r.state,"RECONCILE_REQUIRED");assert.deepEqual(f.counts(),[0,0]);
+});

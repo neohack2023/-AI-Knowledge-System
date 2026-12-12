@@ -39,11 +39,11 @@ export async function dispatchIemDiagnostic({runtime,store,loadContext,request})
   const claim=await store.claim(p);
   if(!claim) return {state:"RESERVED_NOT_DISPATCHED",receipt:await store.get(p)};
   const token=claim.token;
-  let childId=null;
+  let childId=null,selectedCommitted=false;
   const finish=(s,r=null)=>store.finish(p,token,s,r);
   const cancelled=async()=> (await store.get(p))?.state==="CANCEL_REQUESTED";
   const stopChild=async()=>{
-    if(!childId) return finish("CANCELLED");
+    if(!childId) return selectedCommitted?finish("RECONCILE_REQUIRED","AMBIGUOUS_EXECUTION"):finish("CANCELLED");
     const s=await runtime.getExecution(childId);
     if(!childMatches(s,p)||!durable(runtime)) return finish("RECONCILE_REQUIRED","CHILD_CANCEL_UNCONFIRMED");
     if(s.execution.status==="CANCELLED") return finish("CANCELLED");
@@ -59,9 +59,14 @@ export async function dispatchIemDiagnostic({runtime,store,loadContext,request})
     if(fresh.parent.execution.selected_next_action!==null) return await finish("BLOCKED","LEGACY_SELECTION_EXISTS");
     if(await cancelled()) return await stopChild();
     const selected=await runtime.selectNextAction(p.source_execution_id,command);
+    selectedCommitted=true;
     const s=selected.execution.selected_next_action;
     if(!durable(runtime)||s?.command!==command||s.decision!=="SELECTED"||s.child_execution_id!==null)
       return await finish("RECONCILE_REQUIRED","AMBIGUOUS_EXECUTION");
+    if(await cancelled()) return await stopChild();
+    const beforeSpawn=await readPlan();
+    if(!beforeSpawn.plan||beforeSpawn.plan.fingerprint!==p.fingerprint)
+      return await finish("RECONCILE_REQUIRED","FRESHNESS_OR_HOLD");
     if(await cancelled()) return await stopChild();
     const child=await runtime.spawnSelectedNextAction(p.source_execution_id,{iem_selection_id:p.selection_id});
     childId=child.execution.execution_id;
@@ -69,10 +74,16 @@ export async function dispatchIemDiagnostic({runtime,store,loadContext,request})
       return await finish("RECONCILE_REQUIRED","CHILD_NOT_QUEUED");
     await store.recordChild(p,token,childId);
     if(await cancelled()) return await stopChild();
+    const beforeStart=await readPlan();
+    if(!beforeStart.plan||beforeStart.plan.fingerprint!==p.fingerprint) return await stopChild();
+    if(await cancelled()) return await stopChild();
     let state=await runtime.start(childId);
     for(let i=0;state.execution.status==="RUNNING"&&i<8;i++){
       if(await cancelled()) return await stopChild();
       if(!durable(runtime)||!childMatches(state,p)) return await finish("RECONCILE_REQUIRED","DURABILITY_LOST");
+      const beforeAdvance=await readPlan();
+      if(!beforeAdvance.plan||beforeAdvance.plan.fingerprint!==p.fingerprint) return await stopChild();
+      if(await cancelled()) return await stopChild();
       state=await runtime.advance(childId);
     }
     if(await cancelled()) return await stopChild();
