@@ -9,6 +9,7 @@ import { dispatchIemDiagnostic } from "../server/workflows/iem-dispatcher.mjs";
 import { readFile } from "node:fs/promises";
 import { reconcileIemDiagnostic } from "../server/workflows/iem-reconcile.mjs";
 import { IemParentFence } from "../server/workflows/iem-parent-fence.mjs";
+import { createIemCandidateRuntime } from "../server/workflows/iem-runtime-factory.ts";
 const wf="internal-runtime-diagnostic",cmd="RERUN_DIAGNOSTIC",scope="scope-a";
 for(const loseCompletion of [false,true])test(loseCompletion?"lost completion response reconciles original child in local D1":"candidate reserves and runs one real diagnostic through durable runtime and local D1",async()=>{
  const mf=new Miniflare({modules:true,script:"export default {fetch(){return new Response('ok')}}",d1Databases:{DB:"iem-test"}});
@@ -17,8 +18,11 @@ for(const loseCompletion of [false,true])test(loseCompletion?"lost completion re
   const staged=await readFile(new URL("../db/iem/0001_candidate.sql",import.meta.url),"utf8");
   const statements=staged.split("--> statement-breakpoint").map(s=>s.trim().replace(/;$/,""));
   assert.deepEqual(statements,iemReservationSchema);
-  for(const ddl of [...executionHistorySchemaStatements,...statements])await db.prepare(ddl).run();
-  const runtime=new DurableWorkflowRuntime(new WorkflowExecutionKernel(),await new D1ExecutionHistoryStore(db).initialize(),id=>id===wf?"cap:internal-runtime-diagnostic":null,new IemParentFence(db));
+  for(const ddl of executionHistorySchemaStatements)await db.prepare(ddl).run();
+  const resolver=id=>id===wf?"cap:internal-runtime-diagnostic":null;
+  await assert.rejects(()=>createIemCandidateRuntime(db,resolver));
+  for(const ddl of statements)await db.prepare(ddl).run();
+  const {runtime}=await createIemCandidateRuntime(db,resolver);
   const created=await runtime.createExecution({workflow_id:wf,scope_key:scope,mode:"LIVE",input:{fixture:true}});
   const parent=await runtime.runToCompletion(created.execution.execution_id);
   assert.equal(parent.execution.status,"COMPLETED");
