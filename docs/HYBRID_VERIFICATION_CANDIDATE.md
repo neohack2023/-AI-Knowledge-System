@@ -11,3 +11,5 @@ The receipt projection verifies exact candidate, route, run, transcript and inde
 
 ## Qualification
 Use the existing CI to test the candidate and compare route and failure controls. No public self-hosted runner registration, no automatic dispatch, no modification of existing host permissions or services. A real OS-level isolation provider and actual non-fixture local CI execution remain required before operational admission. Candidate tests use synthetic provider inputs; successful unit tests do not demonstrate OS sandbox isolation. Keep private native observations and receipts outside the public repository. Rollback is abandonment of the candidate branch or revert of its additive commit. Governance synchronization and independent review remain required before promotion.
+
+Exact test identity coverage is required: equal test counts alone cannot establish that the expected tests ran. The verifier must bind the observed test-set digest and coverage state. Unknown public-trigger provenance cannot admit a local executor.

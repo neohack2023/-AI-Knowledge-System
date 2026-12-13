@@ -18,7 +18,7 @@ test("local candidate only with exact admission and isolation; public PR remains
  const f=fixture();assert.equal(f.route().executor_id,"local");f.job.origin="PUBLIC_PR";f.rebind();assert.equal(f.route().executor_id,"cloud");f.cloud.online=false;assert.equal(f.route().state,"HOLD");
 });
 test("missing isolation, stale session, wrong head and private access fail closed locally",()=>{
- for(const mutate of [f=>f.admission.isolation_state="UNKNOWN",f=>delete f.admission.private_data_denied,f=>f.admission.connection_id="old",f=>f.admission.head_sha="e".repeat(40),f=>f.admission.expires_at=observed_at,f=>f.admission.public_trigger=true,f=>f.host.hold=true]){
+ for(const mutate of [f=>f.admission.isolation_state="UNKNOWN",f=>delete f.admission.private_data_denied,f=>f.admission.connection_id="old",f=>f.admission.head_sha="e".repeat(40),f=>f.admission.expires_at=observed_at,f=>f.admission.public_trigger=true,f=>delete f.admission.public_trigger,f=>f.host.hold=true]){
  const f=fixture();mutate(f);assert.equal(f.route().executor_id,"cloud");
  }
 });
@@ -48,9 +48,9 @@ test("origin is distinct from severity; unknown or mismatched evidence cannot cl
 });
 function evidence(){
  const f=fixture(),route=f.route(),job=f.job;
- const observation={...identity,...fresh,executor_id:route.executor_id,job_digest:route.job_digest,route_digest:hybridDigest(route),run_id:"run",transcript_digest:"e".repeat(64),exit_code:0,tests_run:3,tests_failed:0};
- const expected={...identity,verifier_id:"independent",verifier_version:"v1",obligation_description:"Scoped native tests",minimum_tests:3};
- const verification={...identity,...fresh,executor_id:route.executor_id,run_id:"run",observation_digest:hybridDigest(observation),verifier_id:"independent",verifier_version:"v1",result:"PASS",independent:true,receipt_digest:"f".repeat(64)};
+ const observation={...identity,...fresh,executor_id:route.executor_id,job_digest:route.job_digest,route_digest:hybridDigest(route),run_id:"run",transcript_digest:"e".repeat(64),exit_code:0,tests_run:3,tests_failed:0,test_ids:["a","b","c"]};
+ const expected={...identity,verifier_id:"independent",verifier_version:"v1",obligation_description:"Scoped native tests",test_ids:["a","b","c"],job_digest:hybridDigest(job)};
+ const verification={...identity,...fresh,executor_id:route.executor_id,run_id:"run",observation_digest:hybridDigest(observation),verifier_id:"independent",verifier_version:"v1",result:"PASS",coverage_state:"COMPLETE_FOR_OBLIGATION",test_set_digest:hybridDigest(["a","b","c"]),independent:true,receipt_digest:"f".repeat(64)};
  const project=()=>projectHybridReceipt({job,route,observation,verification,expected,now});
  return {job,route,observation,verification,expected,project};
 }
@@ -60,13 +60,19 @@ test("receipt binds exact head, route, transcript and independent verifier",()=>
  x.observation.head_sha="c".repeat(40);assert.equal(x.project().state,"HOLD");
 });
 test("stale, wrong verifier, changed transcript and incomplete coverage cannot produce PASS",()=>{
- for(const change of [x=>x.verification.independent=false,x=>x.verification.verifier_version="v2",x=>x.verification.expires_at=observed_at,x=>x.observation.transcript_digest="c".repeat(64),x=>x.observation.tests_run=0]){
+ for(const change of [x=>x.verification.independent=false,x=>x.verification.verifier_version="v2",x=>x.verification.expires_at=observed_at,x=>x.observation.transcript_digest="c".repeat(64),x=>{x.observation.tests_run=0;x.observation.test_ids=[]}]){
  const x=evidence();change(x);assert.equal(x.project().verifier_acceptance_input,null);
  }
- const x=evidence();x.observation.tests_run=1;x.verification.observation_digest=hybridDigest(x.observation);x.verification.result="PARTIAL";
+ const x=evidence();x.observation.tests_run=1;x.observation.test_ids=["a"];x.verification.observation_digest=hybridDigest(x.observation);x.verification.result="PARTIAL";x.verification.coverage_state="PARTIAL";x.verification.test_set_digest=hybridDigest(["a"]);
  assert.equal(x.project().verifier_acceptance_input.coverage_state,"PARTIAL");
 });
 test("verified failure remains failure and is never acceptance",()=>{
  const x=evidence();x.observation.tests_failed=1;x.observation.exit_code=1;x.verification.observation_digest=hybridDigest(x.observation);x.verification.result="FAIL";
  assert.equal(x.project().verifier_acceptance_input.result,"FAIL");assert.equal(x.project().acceptance,"NOT_GRANTED");
+});
+
+test("equal counts with substituted tests cannot satisfy exact coverage",()=>{
+ const x=evidence();x.observation.test_ids=["a","b","substitute"];x.verification.observation_digest=hybridDigest(x.observation);x.verification.test_set_digest=hybridDigest(["a","b","substitute"]);
+ assert.equal(x.project().verifier_acceptance_input,null);
+ x.verification.result="PARTIAL";x.verification.coverage_state="PARTIAL";assert.equal(x.project().verifier_acceptance_input.result,"PARTIAL");
 });
