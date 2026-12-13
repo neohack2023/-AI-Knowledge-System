@@ -1,6 +1,7 @@
 import {randomUUID} from "node:crypto";
 import {hostSelectionRequest,resolveHostSelection} from "../../shared/iem-host-selection.mjs";
 import {projectIemReceipt} from "./iem-planner.mjs";
+import {projectHybridCockpit} from "../coding-harness/hybrid-verification.mjs";
 // Isolated candidate adapter. No public Next/Cloudflare route is registered.
 // Embedding host must provide an authenticated, scope-bound session and CSRF
 // proof. The menu contains server-owned operation descriptors only.
@@ -17,15 +18,16 @@ export function renderIemCandidate({session,menu,status,message=""}){
  '<p>Batch state: <strong>'+esc(state)+'</strong></p><p>Verified diagnostics: '+esc(status?.verified_count??0)+' / '+esc(ops.length)+'</p><ol>'+ops.map(o=>'<li>'+esc(o.id)+' — '+esc(o.state)+'<small>'+esc(o.child?.execution_id??"No verified child receipt")+'</small></li>').join("")+'</ol>'+
  action("execute","Execute batch",state!=="READY")+action("refresh","Refresh status")+action("cancel","Request cancellation",!["READY","RUNNING"].includes(state))+'</form></main></html>';
 }
-export function createIemCandidateControls({service,authenticate,getMenu,hostMatrix,getHostContext,getHostReceipts}){
+export function createIemCandidateControls({service,authenticate,getMenu,hostMatrix,getHostContext,getHostReceipts,getHybridVerification}){
  const hostMode=hostMatrix!==undefined||getHostContext!==undefined;
  if(typeof authenticate!=="function"||(!hostMode&&typeof getMenu!=="function")||
  (hostMode&&(typeof hostMatrix?.resolve!=="function"||typeof hostMatrix?.plan!=="function"||typeof getHostContext!=="function"))||
- (getHostReceipts!==undefined&&typeof getHostReceipts!=="function"))throw Error("SESSION_PROVIDER_REQUIRED");
+ (getHostReceipts!==undefined&&typeof getHostReceipts!=="function")||
+ (getHybridVerification!==undefined&&typeof getHybridVerification!=="function"))throw Error("SESSION_PROVIDER_REQUIRED");
  return async request=>{
   const session=await authenticate(request);
   if(!session||typeof session.csrf!=="string"||!session.csrf||!session.scope_key||!session.batch_id)return response("Unauthorized",403);
-  if(hostMode)return handleHostCandidate({request,session,hostMatrix,getHostContext,getHostReceipts});
+  if(hostMode)return handleHostCandidate({request,session,hostMatrix,getHostContext,getHostReceipts,getHybridVerification});
   const menu=await getMenu(session);
   if(!Array.isArray(menu)||menu.some(o=>o.request.scope_key!==session.scope_key))return response("Menu unavailable",503);
   let message="";
@@ -57,7 +59,12 @@ export function createIemCandidateControls({service,authenticate,getMenu,hostMat
 const field=(name,value)=>'<input type="hidden" name="'+attr(name)+'" value="'+attr(value)+'">';
 const checkbox=(name,row)=>'<label><input type="checkbox" name="'+name+'" value="'+attr(row.id)+'"'+(row.selectable?'':' disabled')+'> '+esc(row.label)+'</label>';
 const options=(name,values)=>'<label>'+esc(name)+' <select name="'+attr(name)+'">'+values.map(v=>'<option>'+esc(v)+'</option>').join("")+'</select></label>';
-export function renderIemHostCandidate({session,projection,receipts=[],message=""}){
+function renderHybrid(h){
+ if(!h)return "<section><h2>Hybrid CI verification</h2><p>Current scoped verification evidence unavailable.</p></section>";
+ const r=h.resources,f=h.finding,gib=n=>(n/1073741824).toFixed(2);
+ return "<section><h2>Hybrid CI verification</h2><p>Head "+esc(h.head_sha)+" · "+esc(h.obligation_id)+"</p><p>Route: <strong>"+esc(h.route)+"</strong> "+esc(h.route_code??"")+"</p><p>CPU available estimate: "+esc(r.free_cpu_threads)+" · RAM "+gib(r.free_ram_bytes)+" GiB · GPU "+gib(r.free_gpu_bytes)+" GiB · Storage "+gib(r.free_storage_bytes)+" GiB (reserve "+gib(r.storage_floor_bytes)+" GiB)</p><p>Workload lock: "+esc(r.lock_state)+"</p><ul>"+h.reasons.map(x=>"<li>"+esc(x.executor_id)+" — "+esc(x.reason)+"</li>").join("")+"</ul>"+(f?"<p>Finding: "+esc(f.severity)+" / "+esc(f.priority)+" / "+esc(f.origin)+" / "+esc(f.confidence)+" — "+esc(f.disposition)+(f.required_obligation_unresolved?" · Required obligation unresolved":"")+"</p>":"<p>No bound finding supplied.</p>")+"<p>Receipt: "+esc(h.receipt_state)+"</p><p>Advisory only; no dispatch or acceptance.</p></section>";
+}
+export function renderIemHostCandidate({session,projection,receipts=[],message="",hybrid}){
  const p=projection,identity=["matrix_id","registry_revision","handoff_revision","state_fingerprint","source_execution_id","executor_id","expires_at"];
  return '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Adaptive IEM</title><style>body{font:16px system-ui;max-width:48rem;margin:20px auto;padding:0 16px}fieldset{border:1px solid #aab8bc;border-radius:8px;margin:12px 0;padding:14px}label{display:block;padding:8px 0}small{display:block;overflow-wrap:anywhere}button,select{padding:10px;margin:8px 0}output{display:block;padding:10px 0}</style><main><h1>Adaptive Engineering Matrix</h1><p>Candidate planning only · '+esc(session.scope_key)+'</p><output role="status">'+esc(message)+'</output>'+
  (p?'<p>Executor '+esc(p.executor_id)+' · expires '+esc(p.expires_at)+'</p><form method="post">'+field("csrf",session.csrf)+identity.map(k=>field(k,p[k])).join("")+
@@ -65,9 +72,9 @@ export function renderIemHostCandidate({session,projection,receipts=[],message="
  (p.source_options?'<fieldset><legend>Integrations</legend>'+p.source_options.map(r=>checkbox("source",r)+'<small>'+esc(r.provider)+' · '+esc(r.operation)+' · Read only'+(r.selectable?'':' · '+esc(r.reason))+'</small>').join("")+'</fieldset>':'')+
  '<label><input type="checkbox" name="include_dependencies" value="yes"> Confirm all displayed required prerequisites</label>'+
  options("strategy",["Adaptive","Sequential","Parallel",...(p.experimental_options?.length?["Experimental"]:[])])+options("budget",p.budgets)+options("failure_policy",["Pivot","Stop","Retry bounded","Continue independent"])+'<button name="action" value="plan"'+(!p.rows.some(r=>r.selectable)?' disabled':'')+'>Validate selected batch</button> <button name="action" value="refresh">Refresh</button></form>':'<p>Host projection unavailable. No operations are selectable.</p>')+
- '<h2>Observed execution receipts</h2>'+(receipts.length?'<ul>'+receipts.map(r=>'<li>'+esc(r.execution_id)+' — '+esc(r.status)+'<small>'+esc(r.verification)+'</small></li>').join("")+'</ul>':'<p>No scoped execution receipt supplied.</p>')+'<p>Planning does not dispatch, grant authority or promote capabilities.</p></main></html>';
+ (hybrid!==undefined?renderHybrid(hybrid):"")+'<h2>Observed execution receipts</h2>'+(receipts.length?'<ul>'+receipts.map(r=>'<li>'+esc(r.execution_id)+' — '+esc(r.status)+'<small>'+esc(r.verification)+'</small></li>').join("")+'</ul>':'<p>No scoped execution receipt supplied.</p>')+'<p>Planning does not dispatch, grant authority or promote capabilities.</p></main></html>';
 }
-async function handleHostCandidate({request,session,hostMatrix,getHostContext,getHostReceipts}){
+async function handleHostCandidate({request,session,hostMatrix,getHostContext,getHostReceipts,getHybridVerification}){
  let target;
  try{target=await getHostContext(session)}catch{return response("Host context unavailable",503)}
  if(!target?.envelope||target.envelope.scope_key!==session.scope_key||typeof target.executor_id!=="string")return response("Scope or executor mismatch",403);
@@ -102,5 +109,7 @@ async function handleHostCandidate({request,session,hostMatrix,getHostContext,ge
   const snapshots=await getHostReceipts(session,target);
   if(Array.isArray(snapshots))receipts=snapshots.slice(0,50).map(s=>projectIemReceipt(s,session.scope_key,target.envelope.execution_id)).filter(Boolean);
  }catch{message+=(message?" · ":"")+"Receipt source unavailable";}
- return response(renderIemHostCandidate({session,projection:p,receipts,message}),status);
+ let hybrid;
+ if(getHybridVerification){hybrid=null;try{const packet=await getHybridVerification(session,target);hybrid=projectHybridCockpit({packet,scope_key:session.scope_key,source_execution_id:target.envelope.execution_id,executor_id:target.executor_id});}catch{message+=(message?" · ":"")+"Hybrid evidence unavailable";}}
+ return response(renderIemHostCandidate({session,projection:p,receipts,message,hybrid}),status);
 }

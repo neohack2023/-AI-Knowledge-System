@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {hybridDigest} from "../server/coding-harness/hybrid-verification.mjs";
 import {createIemCandidateControls} from "../server/workflows/iem-candidate-controls.mjs";
 import {createIemHostMatrix} from "../server/workflows/iem-host-matrix.mjs";
 import {compileIemDiagnosticManifest} from "../server/workflows/iem-multi-dispatch.mjs";
@@ -15,11 +16,14 @@ function fixture(){
  const matrix=createIemHostMatrix({readBinding:async()=>binding,probeHost:async q=>({...host,challenge:q.challenge}),listSources:async q=>({...common,authenticated:true,challenge:q.challenge,sources:[source]})});
  const session={scope_key,batch_id:"batch",csrf:"csrf-a"};
  const snapshot={execution:{scope_key,parent_execution_id:source_execution_id,execution_id:"child",workflow_id:"inspect-wf",mode:"LIVE",status:"COMPLETED",created_at:observed_at,input:{secret:"private-payload"}},events:[{scope_key,execution_id:"child",workflow_id:"inspect-wf",sequence:1,event_id:"event",status:"COMPLETED",emitted_at:observed_at}]};
- const route=createIemCandidateControls({authenticate:async()=>session,hostMatrix:matrix,getHostContext:async()=>({envelope,executor_id}),getHostReceipts:async()=>[snapshot,{...snapshot,execution:{...snapshot.execution,scope_key:"other",execution_id:"wrong-child"}}]});
+ const job={repository:"example/repo",head_sha:"a".repeat(40),scope_key,obligation_id:"ci",bundle_digest:"b".repeat(64),origin:"OWNER_ADMITTED",platform:"win32",capabilities:["probe"],cpu_threads:1,ram_bytes:1,gpu_bytes:0,write_bytes:0,max_seconds:20,mandatory:true,requires_independent_cloud:false};
+ const sample={...common,authenticated:true,online:true,hold:false,cancelled:false,connection_id,platform:"win32",logical_cpus:4,idle_thread_estimate:3.5,free_ram_bytes:2**30,free_gpu_bytes:0,free_storage_bytes:12*2**30,storage_floor_bytes:10*2**30,volume_id:"workspace",verified_capabilities:["probe"]};
+ const packet={...common,authenticated:true,hold:false,cancelled:false,job,samples:[sample],cloud_hosts:[],locks:[],admissions:[],policy:{...job,...common,authenticated:true,hold:false,cancelled:false,scope_verified:true,authorized:true,job_digest:hybridDigest(job),storage_floor_bytes:10*2**30,max_seconds:30},finding:{...job,severity:"S0",priority:"P0",origin:"IMPLEMENTATION",confidence:"VERIFIED",freshness:"CURRENT",result:"FAIL",stage:"DEVELOPMENT",evidence_digest:"c".repeat(64)}};
+ const route=createIemCandidateControls({authenticate:async()=>session,getHybridVerification:async()=>packet,hostMatrix:matrix,getHostContext:async()=>({envelope,executor_id}),getHostReceipts:async()=>[snapshot,{...snapshot,execution:{...snapshot.execution,scope_key:"other",execution_id:"wrong-child"}}]});
  const get=()=>route(new Request("http://example.invalid/iem"));
  const form=async()=>{const p=(await matrix.resolve({envelope,executor_id})).projection;return new URLSearchParams({...Object.fromEntries(["matrix_id","registry_revision","handoff_revision","state_fingerprint","source_execution_id","executor_id","expires_at"].map(k=>[k,p[k]])),csrf:"csrf-a",action:"plan",operation:"inspect",source:"records.read",strategy:"Adaptive",budget:"Balanced",failure_policy:"Pivot"})};
  const post=f=>route(new Request("http://example.invalid/iem",{method:"POST",headers:{"content-type":"application/x-www-form-urlencoded"},body:f}));
- return {host,source,session,get,form,post};
+ return {host,source,session,get,form,post,packet,sample};
 }
 test("existing candidate controls render dynamic host and provider choices, and scoped receipts",async()=>{
  const f=fixture();const a=await f.get(),html=await a.text();assert.equal(a.status,200);
@@ -41,4 +45,11 @@ test("legacy diagnostic dispatch cannot discard selected sources",async()=>{
  const manifest={batch_id:"b",scope_key:"s",operations:[{request:{selected_sources:[]}},{request:{}}]};
  assert.equal(compileIemDiagnosticManifest(manifest).code,"SOURCE_DISPATCH_NOT_QUALIFIED");
  assert.equal((await dispatchIemDiagnostic({request:{selected_sources:["records.read"]}})).code,"SOURCE_DISPATCH_NOT_QUALIFIED");
+});
+
+test("hybrid panel reflects fresh measured resources, isolation and lock holds; stale evidence is not displayed",async()=>{
+ const f=fixture();const html=await (await f.get()).text();
+ assert.match(html,/Hybrid CI verification/);assert.match(html,/Route: <strong>HOLD/);assert.match(html,/S0 \/ P0/);assert.match(html,/Required obligation unresolved/);assert.match(html,/UNKNOWN_OR_CONFLICT/);
+ f.sample.free_storage_bytes=9*2**30;assert.match(await (await f.get()).text(),/RESOURCE_RESERVE/);
+ f.packet.scope_key="other";const bad=await (await f.get()).text();assert.match(bad,/Current scoped verification evidence unavailable/);assert.doesNotMatch(bad,/S0 \/ P0/);
 });

@@ -126,3 +126,51 @@ export function projectHybridReceipt({job,route,observation,verification,expecte
  return {state:verified?"VERIFIED_OBLIGATION_EVIDENCE":"UNVERIFIED_OBSERVATION",check,
    verifier_acceptance_input:input,authority:"NONE",dispatch:false,acceptance:"NOT_GRANTED"};
 }
+
+ // Adapt a trusted existing hardware observation and lock provider to the
+ // router. Capacity estimates are not reservations. No local authority is
+ // inferred from free resources, an idle host, or a reachable connector.
+export function projectHybridHost({sample,lock,now=Date.now()}){
+ if(!sample||!id(sample.executor_id)||!id(sample.connection_id)||!id(sample.scope_key)||
+    !id(sample.platform)||!current(sample,now)||sample.online!==true||
+    !["logical_cpus","free_ram_bytes","free_gpu_bytes","free_storage_bytes","storage_floor_bytes"].every(k=>count(sample[k]))||
+    !Number.isFinite(sample.idle_thread_estimate)||sample.idle_thread_estimate<0||sample.idle_thread_estimate>sample.logical_cpus||
+    !unique(sample.verified_capabilities)||!id(sample.volume_id))return null;
+ const measured_digest=hybridDigest(sample);
+ const lockVerified=current(lock,now)&&same(lock,sample,["executor_id","connection_id","scope_key","volume_id"])&&
+   lock.sample_digest===measured_digest&&id(lock.revision)&&lock.conflict===false&&
+   ["cpu_threads","ram_bytes","gpu_bytes","storage_bytes"].every(k=>count(lock[k]));
+ const available=(a,b)=>Math.max(0,a-b);
+ return {kind:"LOCAL",scope_key:sample.scope_key,executor_id:sample.executor_id,connection_id:sample.connection_id,
+   platform:sample.platform,authenticated:true,online:true,hold:false,cancelled:false,
+   observed_at:sample.observed_at,expires_at:new Date(Math.min(Date.parse(sample.expires_at),lockVerified?Date.parse(lock.expires_at):Infinity)).toISOString(),
+   verified_capabilities:[...sample.verified_capabilities],free_cpu_threads:available(Math.floor(sample.idle_thread_estimate),lockVerified?lock.cpu_threads:0),
+   free_ram_bytes:available(sample.free_ram_bytes,lockVerified?lock.ram_bytes:0),free_gpu_bytes:available(sample.free_gpu_bytes,lockVerified?lock.gpu_bytes:0),
+   free_storage_bytes:available(sample.free_storage_bytes,lockVerified?lock.storage_bytes:0),storage_floor_bytes:sample.storage_floor_bytes,
+   resource_conflict:!lockVerified,observation_digest:measured_digest,lock_revision:lockVerified?lock.revision:null};
+}
+// Read-only IEM view. Trust in the installed provider is not conferred by this
+// helper. Do not return raw job inputs, paths, credentials, or lock revisions.
+export function projectHybridCockpit({packet,scope_key,source_execution_id,executor_id,now=Date.now()}){
+ if(!packet||!current(packet,now)||!same(packet,{scope_key,source_execution_id,executor_id},["scope_key","source_execution_id","executor_id"])||
+   !validJob(packet.job)||packet.job.scope_key!==scope_key||!Array.isArray(packet.samples)||packet.samples.length>16||
+   !Array.isArray(packet.cloud_hosts)||packet.cloud_hosts.length>16||!Array.isArray(packet.locks)||packet.locks.length>16||
+   !Array.isArray(packet.admissions)||packet.admissions.length>16)return null;
+ const hosts=packet.samples.map(sample=>{
+   const matches=packet.locks.filter(l=>same(l,sample,["executor_id","connection_id","scope_key","volume_id"]));
+   return projectHybridHost({sample,lock:matches.length===1?matches[0]:null,now});
+ }).filter(Boolean);
+ if(!hosts.some(h=>h.executor_id===executor_id))return null;
+ const route=routeHybridVerification({job:packet.job,policy:packet.policy,hosts:[...hosts,...packet.cloud_hosts],admissions:packet.admissions,now});
+ const finding=packet.finding?classifyVerificationFinding({job:packet.job,finding:packet.finding}):null;
+ // Receipt state is derived from bound evidence, never a free-form label.
+ const receipt=packet.receipt&&route.state==="ROUTE_READY"?projectHybridReceipt({job:packet.job,route,observation:packet.receipt.observation,
+   verification:packet.receipt.verification,expected:packet.receipt.expected,now}):null;
+ const h=hosts.find(x=>x.executor_id===executor_id);
+ return {head_sha:packet.job.head_sha,obligation_id:packet.job.obligation_id,route:route.state==="ROUTE_READY"?route.kind:"HOLD",
+   route_code:route.code??null,reasons:(route.reasons??[]).map(r=>({executor_id:r.executor_id,reason:r.reason})),
+   resources:{free_cpu_threads:h.free_cpu_threads,free_ram_bytes:h.free_ram_bytes,free_gpu_bytes:h.free_gpu_bytes,
+     free_storage_bytes:h.free_storage_bytes,storage_floor_bytes:h.storage_floor_bytes,lock_state:h.resource_conflict?"UNKNOWN_OR_CONFLICT":"OBSERVED_CLEAR"},
+   finding:finding?.state==="TRIAGED"?{severity:finding.severity,priority:finding.priority,origin:finding.origin,confidence:finding.confidence,disposition:finding.disposition,required_obligation_unresolved:finding.required_obligation_unresolved}:null,
+   receipt_state:receipt?.state??"NOT_ESTABLISHED",authority:"NONE",dispatch:false};
+}
