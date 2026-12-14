@@ -78,4 +78,72 @@ class Roundtrip(unittest.TestCase):
         patch=a.delta(base,target);self.assertIsNotNone(patch)
         self.assertEqual(a.undelta(base,a.sha(base),patch,a.sha(target)),target)
         with self.assertRaisesRegex(ValueError,"HOLD_BASE"):a.undelta(base,"0"*64,patch,a.sha(target))
+    def snapshot(self):
+        return tuple(self.db.iterdump())
+    def test_short_reads_both_orders(self):
+        class Short(io.BytesIO):
+            def read(self,n):return super().read(min(n,997))
+        for key,first,second in [("a",io.BytesIO,Short),("b",Short,io.BytesIO)]:
+            a.atomize(self.db,"demo",key,first(self.data),self.pin)
+            before=self.snapshot()
+            r=a.atomize(self.db,"demo",key,second(self.data),self.pin)
+            self.assertEqual(r["ranges"],4);self.assertEqual(r["new_blob_bytes"],0)
+            self.assertEqual(self.snapshot(),before)
+        rows=self.db.execute("select units from recipe order by id").fetchall()
+        self.assertEqual(rows[0],rows[1])
+    def test_scopes_same_logical_key(self):
+        self.ingest()
+        other=b"other project"
+        a.atomize(self.db,"other","object",io.BytesIO(other),a.sha(other))
+        self.assertEqual(a.stream_recipe(self.db,"other","object")["sha256"],a.sha(other))
+        self.assertEqual(a.stream_recipe(self.db,"demo","object")["sha256"],self.pin)
+    def test_legacy_binding_preserved(self):
+        self.ingest()
+        self.db.execute("update recipe set id='object'")
+        before=self.snapshot()
+        self.assertEqual(a.stream_recipe(self.db,"demo","object")["sha256"],self.pin)
+        self.assertEqual(self.ingest(size=4096)["new_blob_bytes"],0)
+        self.assertEqual(before,self.snapshot())
+        a.atomize(self.db,"other","object",io.BytesIO(b"x"),a.sha(b"x"))
+        self.assertEqual(a.stream_recipe(self.db,"other","object")["bytes"],1)
+    def test_dual_binding_holds(self):
+        self.ingest()
+        self.db.execute("insert into recipe select 'object',scope,units,expected_sha,mode from recipe")
+        before=self.snapshot()
+        with self.assertRaisesRegex(ValueError,"HOLD_RECIPE_AMBIGUOUS"):self.ingest()
+        self.assertEqual(before,self.snapshot())
+        with self.assertRaisesRegex(ValueError,"HOLD_RECIPE_AMBIGUOUS"):a.stream_recipe(self.db,"demo","object")
+    def test_reserved_key(self):
+        with self.assertRaisesRegex(ValueError,"HOLD_IDENTITY"):self.ingest(key="scoped:v1:bad")
+    def test_ingestion_limits(self):
+        for kw,reason in [({"size":1},"HOLD_CHUNK_SIZE"),({"max_refs":2},"HOLD_REFERENCE_BUDGET"),({"max_manifest_bytes":147},"HOLD_MANIFEST_BUDGET"),({"max_read_calls":2},"HOLD_READ_BUDGET")]:
+            before=self.snapshot()
+            with self.assertRaisesRegex(ValueError,reason):self.ingest(**kw)
+            self.assertEqual(before,self.snapshot())
+    def test_retrieval_limits_before_publish(self):
+        self.ingest()
+        for kw,reason in [({"max_refs":2},"HOLD_REFERENCE_BUDGET"),({"max_manifest_bytes":147},"HOLD_MANIFEST_BUDGET"),({"max_bytes":65536},"HOLD_BUDGET")]:
+            with self.assertRaisesRegex(ValueError,reason):a.stream_recipe(self.db,"demo","object",**kw)
+        with tempfile.TemporaryDirectory() as d:
+            with self.assertRaisesRegex(ValueError,"HOLD_REFERENCE_BUDGET"):
+                a.materialize(self.db,"demo","object",Path(d)/"out",self.pin,max_bytes=len(self.data),minimum_free_bytes=0,max_refs=2)
+            self.assertEqual(list(Path(d).iterdir()),[])
+    def test_malformed_recipe(self):
+        self.ingest()
+        for body in ["{}",'["ok",42]',"["]:
+            self.db.execute("update recipe set units=?",(body,))
+            with self.assertRaisesRegex(ValueError,"HOLD_MANIFEST"):a.stream_recipe(self.db,"demo","object")
+    def test_nonblocking_and_read_budget(self):
+        class Nonblocking:
+            def read(self,n):return None
+        class OneByte(io.BytesIO):
+            def read(self,n):return super().read(min(n,1))
+        before=self.snapshot()
+        for stream,reason in [(Nonblocking(),"HOLD_SOURCE"),(OneByte(self.data),"HOLD_READ_BUDGET")]:
+            with self.assertRaisesRegex(ValueError,reason):a.atomize(self.db,"demo","object",stream,self.pin,max_read_calls=8)
+            self.assertEqual(before,self.snapshot())
+    def test_wrong_scope_physical_binding(self):
+        self.ingest()
+        self.db.execute("update recipe set scope='other'")
+        with self.assertRaisesRegex(ValueError,"HOLD_RECIPE_SCOPE"):self.ingest()
 if __name__=="__main__":unittest.main()
