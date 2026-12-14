@@ -27,6 +27,7 @@ jobs:
           cache: npm
 
       - name: Validate Python workers
+        id: python_workers
         run: |
           python3 -m py_compile worker/gog-sam3d-body/server.py
           python3 -m py_compile worker/aios-chatgpt-app/server.py
@@ -35,19 +36,26 @@ jobs:
           python3 -m py_compile reusable-code/tools/*.py
 
       - name: Install MCP bridge dependencies
+        id: mcp_dependencies
         run: python3 -m pip install -r worker/aios-chatgpt-app/requirements.txt
 
       - name: Smoke test ChatGPT MCP bridge
+        id: mcp_smoke
         run: python3 worker/aios-chatgpt-app/smoke_test.py
 
       - name: Install dependencies
+        id: npm_dependencies
         run: npm ci
 
       - name: Build and test
         id: build_test
-        run: npm test
+        shell: bash
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee "$RUNNER_TEMP/aios-build-test.log"
 
       - name: Run behavioral evaluation profiles
+        id: behavioral
         if: always()
         run: npm run evaluate -- --profile=all
 
@@ -65,6 +73,11 @@ jobs:
         if: always()
         env:
           BUILD_TEST_OUTCOME: ${{ steps.build_test.outcome }}
+          PYTHON_WORKERS_OUTCOME: ${{ steps.python_workers.outcome }}
+          MCP_DEPENDENCIES_OUTCOME: ${{ steps.mcp_dependencies.outcome }}
+          MCP_SMOKE_OUTCOME: ${{ steps.mcp_smoke.outcome }}
+          NPM_DEPENDENCIES_OUTCOME: ${{ steps.npm_dependencies.outcome }}
+          BEHAVIORAL_OUTCOME: ${{ steps.behavioral.outcome }}
           AIOS_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           AIOS_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           AIOS_REPOSITORY: ${{ github.repository }}
@@ -73,7 +86,8 @@ jobs:
           mkdir -p outputs
           node --input-type=module <<'NODE'
           import { execFileSync } from 'node:child_process';
-          import { writeFile } from 'node:fs/promises';
+          import { writeFile, readFile, appendFile } from 'node:fs/promises';
+          import { buildCiDiagnostics, formatCiDiagnosticsSummary } from './server/coding-harness/ci-diagnostics.mjs';
           const outcome = process.env.BUILD_TEST_OUTCOME || 'skipped';
           const result = outcome === 'success' ? 'PASS' : outcome === 'failure' ? 'FAIL' : 'BLOCKED';
           const coverage = result === 'BLOCKED' ? 'UNKNOWN' : 'COMPLETE_FOR_OBLIGATION';
@@ -125,6 +139,41 @@ jobs:
               receipt_pointer: `github-actions:${repository}:${runId}`
             }]
           };
+          // Advisory evidence only: the original required obligation and outcome stay intact.
+          // No raw captured log is published; the report contains bounded fingerprints and locators.
+          try {
+            const observedHead = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+            let transcript = null;
+            try { transcript = await readFile(process.env.RUNNER_TEMP + '/aios-build-test.log', 'utf8'); } catch {}
+            const report = buildCiDiagnostics({
+              repository, head_sha: head, observed_head_sha: observedHead, run_id: runId,
+              scope_key: 'global-working-memory',
+              stages: {
+                python_workers: process.env.PYTHON_WORKERS_OUTCOME,
+                mcp_dependencies: process.env.MCP_DEPENDENCIES_OUTCOME,
+                mcp_smoke: process.env.MCP_SMOKE_OUTCOME,
+                npm_dependencies: process.env.NPM_DEPENDENCIES_OUTCOME,
+                build_test: outcome,
+                behavioral: process.env.BEHAVIORAL_OUTCOME
+              },
+              transcript
+            });
+            await writeFile('outputs/ci-diagnostics.json', JSON.stringify(report, null, 2));
+            input.checks.push({ id: 'ci-diagnostics', outcome: report.state, report_digest: report.report_digest,
+              head_sha: head, authority: 'NONE', required: false });
+            if (report.state === 'OBSERVED') {
+              input.checks.push(...report.stages.map(s => ({ id: 'ci-stage:' + s.id, outcome: s.outcome,
+                head_sha: head, diagnostic_only: true })));
+            }
+            if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, formatCiDiagnosticsSummary(report));
+            console.log('AIOS_CI_DIAGNOSTICS ' + JSON.stringify({head_sha: head, state: report.state,
+              stages: report.stages?.length ?? 0, tap_sections: report.tap?.sections.length ?? 0,
+              observed_rows: report.tap?.observed_rows ?? 0, failure_rows: report.tap?.failure_rows ?? 0,
+              report_digest: report.report_digest}));
+          } catch {
+            input.checks.push({ id: 'ci-diagnostics', outcome: 'UNAVAILABLE', authority: 'NONE', required: false });
+            console.log('AIOS_CI_DIAGNOSTICS unavailable; mandatory outcome unchanged');
+          }
           await writeFile('outputs/coding-harness-input.json', JSON.stringify(input, null, 2));
           NODE
           node --experimental-transform-types scripts/coding-harness/emit-receipt.ts outputs/coding-harness-input.json > outputs/coding-harness-receipt.json
@@ -137,6 +186,7 @@ jobs:
           path: |
             outputs/coding-harness-input.json
             outputs/coding-harness-receipt.json
+            outputs/ci-diagnostics.json
           if-no-files-found: warn
 
   public-release-boundary:
