@@ -53,8 +53,29 @@ test("receipt reports incomplete coverage without falsely awarding acceptance", 
 
 test("GitHub CI executes the same behavioral profiles and preserves their independent receipt", async () => {
   const ci = await readFile(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
-  assert.match(ci, /name: Run behavioral evaluation profiles\s+if: always\(\)\s+run: npm run evaluate -- --profile=all/);
-  assert.match(ci, /name: Upload behavioral evaluation receipt[\s\S]*?outputs\/evaluations\/latest\.json[\s\S]*?outputs\/evaluations\/runs\.jsonl/);
+  // Inspect each named step's own fields; unrelated metadata or key ordering
+  // must not invalidate the required evaluation and artifact upload behavior.
+  const namedStep = (source, name) => {
+    const blocks = source.split(/^      - /m).slice(1);
+    const matches = blocks.filter(block => block.split(/\r?\n/).some(line => line.trim() === "name: " + name));
+    assert.equal(matches.length, 1, "expected one named step: " + name);
+    return matches[0];
+  };
+  const assertEvaluation = source => {
+    const evaluate = namedStep(source, "Run behavioral evaluation profiles");
+    assert.match(evaluate, /^        if: always\(\)\s*$/m);
+    assert.match(evaluate, /^        run: npm run evaluate -- --profile=all\s*$/m);
+    const upload = namedStep(source, "Upload behavioral evaluation receipt");
+    assert.match(upload, /^        if: always\(\)\s*$/m);
+    assert.match(upload, /^        uses: actions\/upload-artifact@v\d+\s*$/m);
+    assert.match(upload, /^            outputs\/evaluations\/latest\.json\s*$/m);
+    assert.match(upload, /^            outputs\/evaluations\/runs\.jsonl\s*$/m);
+  };
+  assertEvaluation(ci);
+  // Benign metadata is tolerated; actual behavior changes remain failures.
+  assertEvaluation(ci.replace("name: Run behavioral evaluation profiles", "name: Run behavioral evaluation profiles\n        timeout-minutes: 5"));
+  assert.throws(() => assertEvaluation(ci.replace("run: npm run evaluate -- --profile=all", "run: npm run evaluate -- --profile=runtime")));
+  assert.throws(() => assertEvaluation(ci.replace("            outputs/evaluations/runs.jsonl", "            outputs/evaluations/unrelated.jsonl")));
 });
 
 test("diagnostic output from a failed executable scenario is bounded", async () => {
