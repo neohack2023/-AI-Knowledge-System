@@ -49,7 +49,6 @@ export const workflowExecutionLinks = sqliteTable("workflow_execution_links", {
   executionId: text("execution_id").notNull(),
   scopeKey: text("scope_key").notNull(),
   capabilityId: text("capability_id").notNull(),
-  workflowId: text("workflow_id").notNull(),
   linkType: text("link_type").notNull(),
   targetId: text("target_id").notNull(),
   sourceSystem: text("source_system").notNull(),
