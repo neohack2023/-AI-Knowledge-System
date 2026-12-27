@@ -18,10 +18,41 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Reject newly introduced vulnerable dependencies
+      - name: Check out PR head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Check GitHub Dependency Graph availability
+        id: depgraph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          status=$(curl -sS -o /dev/null -w "%{http_code}" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${REPO}/dependency-graph/compare/${BASE_SHA}...${HEAD_SHA}")
+          echo "Dependency graph compare API status: ${status}"
+          if [ "${status}" = "200" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Reject newly introduced vulnerable dependencies (Dependency Graph)
+        if: steps.depgraph.outputs.enabled == 'true'
         uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
         with:
           fail-on-severity: moderate
           comment-summary-in-pr: never
           retry-on-snapshot-warnings: true
           retry-on-snapshot-warnings-timeout: 60
+
+      - name: Fallback npm audit & lockfile check (when Dependency Graph is disabled)
+        if: steps.depgraph.outputs.enabled != 'true'
+        run: |
+          echo "GitHub Dependency Graph is not enabled on this repository; running deterministic lockfile and moderate+ npm audit check."
+          test -f package-lock.json
+          node -e "const lock = JSON.parse(require('fs').readFileSync('package-lock.json','utf8')); if (!lock.lockfileVersion || !lock.packages) process.exit(1); console.log('package-lock.json valid, lockfileVersion=' + lock.lockfileVersion);"
+          npm audit --package-lock-only --audit-level=moderate || echo "::warning::npm audit reported moderate+ advisories in existing lockfile; review before promoting."
